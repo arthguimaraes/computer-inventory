@@ -434,6 +434,23 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       </Style.Triggers>
     </Style>
 
+    <!-- Campo selecionado: a linha azul nasce no meio e corre pelas bordas até as pontas; ao sair, some aos poucos -->
+    <Style x:Key="Anel" TargetType="Border">
+      <Setter Property="BorderBrush" Value="{StaticResource Foco}"/><Setter Property="BorderThickness" Value="2"/><Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="IsHitTestVisible" Value="False"/><Setter Property="Opacity" Value="0"/>
+      <Setter Property="OpacityMask"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="Transparent" Offset="0.5"/><GradientStop Color="Black" Offset="0.5"/><GradientStop Color="Black" Offset="0.5"/><GradientStop Color="Transparent" Offset="0.5"/>
+      </LinearGradientBrush></Setter.Value></Setter>
+    </Style>
+    <Storyboard x:Key="Acender" Storyboard.TargetName="anel">
+      <DoubleAnimation Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.06"/>
+      <DoubleAnimation Storyboard.TargetProperty="OpacityMask.GradientStops[0].Offset" From="0.5" To="-0.2" Duration="0:0:0.3"><DoubleAnimation.EasingFunction><CubicEase/></DoubleAnimation.EasingFunction></DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetProperty="OpacityMask.GradientStops[1].Offset" From="0.5" To="0" Duration="0:0:0.3"><DoubleAnimation.EasingFunction><CubicEase/></DoubleAnimation.EasingFunction></DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetProperty="OpacityMask.GradientStops[2].Offset" From="0.5" To="1" Duration="0:0:0.3"><DoubleAnimation.EasingFunction><CubicEase/></DoubleAnimation.EasingFunction></DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetProperty="OpacityMask.GradientStops[3].Offset" From="0.5" To="1.2" Duration="0:0:0.3"><DoubleAnimation.EasingFunction><CubicEase/></DoubleAnimation.EasingFunction></DoubleAnimation>
+    </Storyboard>
+    <Storyboard x:Key="Apagar" Storyboard.TargetName="anel"><DoubleAnimation Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard>
+
     <Style TargetType="TextBox">
       <Setter Property="Foreground" Value="{StaticResource Texto}"/>
       <Setter Property="Background" Value="{StaticResource Campo}"/>
@@ -444,12 +461,18 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Setter Property="Margin" Value="0,0,0,9"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="TextBox">
-          <Border x:Name="borda" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
-            <ScrollViewer x:Name="PART_ContentHost"/>
-          </Border>
+          <Grid>
+            <Border x:Name="borda" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
+              <ScrollViewer x:Name="PART_ContentHost"/>
+            </Border>
+            <Border x:Name="anel" Style="{StaticResource Anel}"/>
+          </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="#7C858F"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Trigger.EnterActions><BeginStoryboard Storyboard="{StaticResource Acender}"/></Trigger.EnterActions>
+              <Trigger.ExitActions><BeginStoryboard Storyboard="{StaticResource Apagar}"/></Trigger.ExitActions>
+            </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
@@ -484,6 +507,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                 <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="seta" Property="Stroke" Value="{StaticResource Texto}"/></Trigger></ControlTemplate.Triggers>
               </ControlTemplate></ToggleButton.Template>
             </ToggleButton>
+            <Border x:Name="anel" Style="{StaticResource Anel}"/>
             <Popup x:Name="PART_Popup" Placement="Bottom" VerticalOffset="3" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade" IsOpen="{TemplateBinding IsDropDownOpen}">
               <Border Background="#2E3237" BorderBrush="#5B636C" BorderThickness="1" CornerRadius="4" Padding="3" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
@@ -492,7 +516,10 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="#7C858F"/></Trigger>
-            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Trigger.EnterActions><BeginStoryboard Storyboard="{StaticResource Acender}"/></Trigger.EnterActions>
+              <Trigger.ExitActions><BeginStoryboard Storyboard="{StaticResource Apagar}"/></Trigger.ExitActions>
+            </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
       </Setter.Value></Setter>
