@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $Pasta        = $PSScriptRoot
 $ArquivoDados = Join-Path $Pasta 'dados.json'
 $ArquivoLogo  = Join-Path $Pasta 'logo.png'   # logo branca com fundo transparente; sem o arquivo, sai só o nome da loja
+$ArquivoProcessadores = Join-Path $Pasta 'processadores.csv'   # lançamento e socket de cada processador; dá para acrescentar linhas
 
 # Listas dos menus: para incluir um nome, acrescente entre aspas simples, separado por vírgula.
 $Clientes = @('CLIENTE EXEMPLO')   # o primeiro é o padrão quando o cliente fica em branco
@@ -15,15 +16,19 @@ $Empresa  = 'TECNOCHECK INFORMÁTICA'
 # Campos da ficha: nome interno -> texto mostrado no documento
 $Especificacoes = [ordered]@{
     Processador   = 'Processador'
+    Lancamento    = 'Lançamento do processador'
+    Socket        = 'Socket da placa-mãe'
     Memoria       = 'Memória RAM'
     Video         = 'Placa de vídeo'
     Armazenamento = 'Armazenamento'
     Fonte         = 'Fonte'
     Gabinete      = 'Gabinete'
+    Windows       = 'Versão do Windows'
     Tecnico       = 'Técnico'
 }
 $Obrigatorios = [ordered]@{ OS = 'Ordem de serviço'; Computador = 'Computador'; Setor = 'Setor' }
-foreach ($k in $Especificacoes.Keys) { $Obrigatorios[$k] = $Especificacoes[$k] }
+# Lançamento e socket ficam de fora: nem todo processador está na tabela.
+foreach ($k in $Especificacoes.Keys) { if ($k -notin 'Lancamento','Socket') { $Obrigatorios[$k] = $Especificacoes[$k] } }
 
 # ---------------------------------------------------------------- dados
 
@@ -112,12 +117,35 @@ function Descrever-Video($nomes) {
     @($reais | ForEach-Object { Limpar-Nome $_ } | Select-Object -Unique) -join ' + '
 }
 
+# Lançamento e socket saem do processadores.csv. "i5 7400" e "Intel(R) Core(TM) i5-7400" viram a mesma chave: I57400.
+function Chave-Processador([string]$nome) {
+    $n = $nome.ToUpper() -replace '\b(?:INTEL|AMD|CORE|GOLD|SILVER|DUAL|QUAD)(?=2|\b)', ' ' -replace '[^A-Z0-9+]', ''
+    $n -replace '^(I\d)M(\d{3})$', '$1$2M'   # notebooks de 1ª geração: o Windows diz "i5 M 520" e a Intel, "i5-520M"
+}
+function Buscar-Processador([string]$nome) {
+    if ($null -eq $script:Processadores) {
+        $script:Processadores = @{}
+        if (Test-Path -LiteralPath $ArquivoProcessadores) {
+            foreach ($p in (Import-Csv -LiteralPath $ArquivoProcessadores -Delimiter ';' -Encoding UTF8)) { $script:Processadores[(Chave-Processador $p.Modelo)] = $p }
+        }
+    }
+    $script:Processadores[(Chave-Processador (Padronizar-Processador $nome))]
+}
+# Código do socket informado pela placa-mãe (SMBIOS, "Processor Upgrade"). Só é usado quando a tabela não traz o socket.
+$CodigosSocket = @{ 0x15 = 'LGA775'; 0x17 = 'AM2'; 0x1B = 'AM3'; 0x1D = 'LGA1156'; 0x24 = 'LGA1155'; 0x26 = 'LGA2011'; 0x29 = 'FM1'; 0x2A = 'FM2'; 0x2B = 'LGA2011-3'; 0x2D = 'LGA1150'
+                    0x31 = 'AM4'; 0x32 = 'LGA1151'; 0x39 = 'LGA2066'; 0x3E = 'LGA1200'; 0x40 = 'LGA1700'; 0x49 = 'AM5'; 0x55 = 'LGA1851' }
+
 function Ler-Hardware {
     $r = @{}
     # 'NV Hostname' já traz o nome novo mesmo se o PC foi renomeado e ainda não reiniciou.
     try { $r.Computador = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -ErrorAction Stop).'NV Hostname' } catch { }
     # Cada leitura é independente: se uma falhar, as outras continuam e o campo fica para preencher à mão.
-    try { $r.Processador = Limpar-Nome (@(Get-CimInstance Win32_Processor -ErrorAction Stop)[0].Name) } catch { }
+    try {
+        $cpu = @(Get-CimInstance Win32_Processor -ErrorAction Stop)[0]
+        $r.Processador = Padronizar-Processador $cpu.Name
+        $r.Socket = $CodigosSocket[[int]$cpu.UpgradeMethod]
+    } catch { }
+    try { $r.Windows = ((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption -replace '^Microsoft\s+', '').Trim() } catch { }
     try { $r.Memoria = Descrever-Memoria (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop) } catch { }
     try { $r.Video = Descrever-Video @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name }) } catch { }
     try { $r.Armazenamento = Descrever-Discos @(Get-PhysicalDisk -ErrorAction Stop) } catch { }
@@ -142,7 +170,7 @@ function Ajustar-Palavras([string]$s) {
 }
 
 function Padronizar-Processador([string]$texto) {
-    $n = ((Limpar-Nome $texto) -replace '\s*\b\d+([.,]\d+)?\s*[GM]Hz\b', '').Trim()
+    $n = ((Limpar-Nome $texto) -replace '\s*\b\d+([.,]\d+)?\s*[GM]Hz\b', '' -replace '\s+(?:APU|Radeon)\b.*$', '').Trim()
     switch -Regex ($n -replace '^(intel|amd)\s+', '') {
         '^(?:core\s*)?(i[3579])[\s-]*(n?\d{3,5})\s*([a-z]{0,2}\d?)$' { return "Intel Core $($Matches[1].ToLower())-$(($Matches[2] + $Matches[3]).ToUpper())" }
         '^(?:core\s*)?(i[3579])\b[\s-]*(.*)$'                        { return "Intel Core $($Matches[1].ToLower()) $(Ajustar-Palavras $Matches[2])".Trim() }
@@ -231,6 +259,7 @@ function Padronizar([string]$campo, [string]$texto) {
         'Video'         { Padronizar-Video $t }
         'Armazenamento' { Padronizar-Armazenamento $t }
         'Fonte'         { ($t.Substring(0, 1).ToUpper() + $t.Substring(1)) -replace '\b(\d{3,4})\s*(?:w(?:atts?)?)?\b', '$1W' -replace '\batx\b', 'ATX' -replace '\bsfx\b', 'SFX' -replace '\btfx\b', 'TFX' }
+        'Windows'       { $t -replace '^win(?:dows)?\s*(\d+)', 'Windows $1' -replace '\bpro\b', 'Pro' -replace '\bhome\b', 'Home' }
         'Gabinete'      { $t.Substring(0, 1).ToUpper() + $t.Substring(1) }
         default         { $t }
     }
@@ -276,9 +305,10 @@ th:first-child, td:first-child { padding-left: 0; }
 .ficha .topo { display: flex; justify-content: space-between; align-items: baseline; gap: 4mm; background: #000; color: #fff; padding: 2.4mm 4mm; }
 .ficha h3 { font-size: 14pt; overflow-wrap: anywhere; } .ficha .os { font-size: 9.5pt; white-space: nowrap; }
 .ficha dl { padding: 1.4mm 4mm 2mm; }
-.ficha dl div { display: grid; grid-template-columns: 28mm 1fr; padding: 1.1mm 0; }
+.ficha dl div { display: grid; grid-template-columns: 31mm 1fr; padding: 1.1mm 0; }
 .ficha dl div + div { border-top: .5pt solid #e4e6e9; }
 .ficha dt { font-size: 9pt; color: #6b727a; } .ficha dd { font-size: 9.5pt; overflow-wrap: anywhere; }
+.ficha dl .obs { display: block; } .obs dd { white-space: pre-line; }
 .vazio { color: #6b727a; font-style: italic; }
 @media screen { body { max-width: 210mm; margin: 0 auto; } }
 '@
@@ -297,7 +327,7 @@ function Montar-Documento($dados) {
         "<h2>$(& $nomeSetor $s.Name) <small>$(Plural $s.Count)</small></h2><div class=grade>"
         foreach ($p in $s.Group) {
             $itens = foreach ($k in $Especificacoes.Keys) { "<div><dt>$($Especificacoes[$k])</dt><dd>$(V $p.$k)</dd></div>" }
-            if (-not [string]::IsNullOrWhiteSpace($p.Observacoes)) { $itens = @($itens) + "<div><dt>Observações</dt><dd>$(Esc $p.Observacoes)</dd></div>" }
+            if (-not [string]::IsNullOrWhiteSpace($p.Observacoes)) { $itens = @($itens) + "<div class=obs><dt>Observações e Serviços realizados</dt><dd>$(Esc $p.Observacoes)</dd></div>" }
             "<section class=ficha><div class=topo><h3>$(V $p.Computador)</h3><span class=os>OS $(V $p.OS)</span></div><dl>$($itens -join '')</dl></section>"
         }
         '</div>'
@@ -620,15 +650,18 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
               <UniformGrid Columns="2" Margin="0,8,0,0">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Processador"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="MEMÓRIA RAM" Style="{StaticResource Rotulo}"/><TextBox x:Name="Memoria"/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="LANÇAMENTO DO PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Lancamento"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="SOCKET DA PLACA-MÃE" Style="{StaticResource Rotulo}"/><TextBox x:Name="Socket"/></StackPanel>
               </UniformGrid>
               <TextBlock Text="PLACA DE VÍDEO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Video"/>
               <TextBlock Text="ARMAZENAMENTO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Armazenamento"/>
               <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="FONTE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Fonte"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="GABINETE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Gabinete"/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="VERSÃO DO WINDOWS" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Windows"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DO CLONE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Clones" ToolTip="Mais de um clone? Separe com vírgula."/></StackPanel>
               </UniformGrid>
-              <TextBlock Text="Nº DO CLONE (opcional, separe com vírgula)" Style="{StaticResource Rotulo}" Margin="0,8,0,3"/><TextBox x:Name="Clones"/>
-              <TextBlock Text="OBSERVAÇÕES (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Observacoes" TextWrapping="Wrap" MinLines="2" Margin="0"/>
+              <TextBlock Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/>
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
@@ -696,14 +729,14 @@ function Abrir-Xaml([xml]$x) {
 }
 
 $janela = Abrir-Xaml $xaml
-$janela.Height = [math]::Min(860, [Windows.SystemParameters]::WorkArea.Height)
+$janela.Height = [math]::Min(940, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
 foreach ($n in 'Cliente','Empresa','Logo','Status','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
-               'OS','Computador','Setor','Tecnico','Processador','Memoria','Video','Armazenamento','Fonte','Gabinete','Clones','Observacoes') {
+               'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
-$Campos = 'OS','Computador','Setor','Tecnico','Processador','Memoria','Video','Armazenamento','Fonte','Gabinete','Clones','Observacoes'
+$Campos = 'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Observacoes'
 $script:IdEditando = $null
 $script:Atualizando = $false
 
@@ -747,7 +780,8 @@ function Atualizar-Lista {
         }
         $ui.Lista.ItemsSource = @($linhas | Where-Object { $_ })
         $ui.Total.Text = "$(Plural $dados.Computadores.Count) no inventário"
-        $sugestoes = @{ Setor = @(); Tecnico = $Tecnicos; Fonte = @('ATX 200W','ATX 350W','ATX 500W'); Gabinete = @('Básico','Notebook') }
+        $sugestoes = @{ Setor = @(); Tecnico = $Tecnicos; Fonte = @('ATX 200W','ATX 350W','ATX 500W'); Gabinete = @('Básico','Notebook')
+                         Windows = @('Windows 11 Pro','Windows 11 Home','Windows 10 Pro','Windows 10 Home') }
         foreach ($c in $sugestoes.Keys) {
             $texto = $ui[$c].Text
             $ui[$c].ItemsSource = @(@($dados.Computadores | ForEach-Object { $_.$c }) + $sugestoes[$c] | Where-Object { $_ } | Sort-Object -Unique)
@@ -756,8 +790,19 @@ function Atualizar-Lista {
     } finally { $script:Atualizando = $false }
 }
 
+# Lançamento e socket acompanham o processador: se ele muda, os dois mudam junto (ou ficam em branco, se não estiver na tabela).
+function Completar-Processador([string]$socketLido) {
+    $ui.Processador.Text = Padronizar 'Processador' $ui.Processador.Text
+    if ($ui.Processador.Text -eq $script:ProcessadorConsultado) { return }
+    $script:ProcessadorConsultado = $ui.Processador.Text
+    $achado = Buscar-Processador $ui.Processador.Text
+    $ui.Lancamento.Text = [string]$achado.Lancamento
+    $ui.Socket.Text = if ($achado.Socket) { $achado.Socket } else { $socketLido }
+}
+
 function Limpar-Ficha {
     $script:IdEditando = $null
+    $script:ProcessadorConsultado = ''
     foreach ($c in $Campos) { $ui[$c].Text = '' }
     $ui.Modo.Text = 'Nova ficha'
     $script:Atualizando = $true; $ui.Lista.SelectedItem = $null; $script:Atualizando = $false
@@ -773,13 +818,14 @@ $ui.BarraMaximizar.Add_Click({ $janela.WindowState = if ($janela.WindowState -eq
 $ui.BarraFechar.Add_Click({ $janela.Close() })
 
 # Ao sair do campo, mostra como o nome digitado vai ficar na lista e no PDF.
-foreach ($n in 'Processador','Memoria','Video','Armazenamento') {
+foreach ($n in 'Memoria','Video','Armazenamento') {
     $ui[$n].Add_LostKeyboardFocus({ Tentar { $this.Text = Padronizar $this.Name $this.Text } })
 }
+$ui.Processador.Add_LostKeyboardFocus({ Tentar { Completar-Processador } })
 
 # Clicar no texto de um campo com opções já abre a lista, sem precisar da seta.
 $script:MenuFechou = $false
-foreach ($n in 'Cliente','Setor','Tecnico','Fonte','Gabinete') {
+foreach ($n in 'Cliente','Setor','Tecnico','Fonte','Gabinete','Windows') {
     $ui[$n].Add_PreviewMouseLeftButtonUp({
         if ($this.HasItems -and $this.Template.FindName('PART_EditableTextBox', $this).IsMouseOver) { $this.IsDropDownOpen = $true }
     })
@@ -831,7 +877,8 @@ $relogio.Add_Tick({
     Tentar {
         try { $hw = @($script:Leitura.EndInvoke($script:Andamento))[0] } finally { $script:Leitura.Dispose() }
         foreach ($k in $hw.Keys) { if ($hw[$k]) { $ui[$k].Text = $hw[$k] } }
-        $faltou = @('Processador','Memoria','Video','Armazenamento' | Where-Object { -not $hw[$_] } | ForEach-Object { $Especificacoes[$_] })
+        if ($hw.Processador) { $script:ProcessadorConsultado = $null; Completar-Processador $hw.Socket }
+        $faltou = @('Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Windows' | Where-Object { -not $hw[$_] -and ($_ -notin 'Lancamento','Socket' -or -not $ui[$_].Text) } | ForEach-Object { $Especificacoes[$_] })
         if ($faltou) {
             $msg = "Não foi possível identificar: $($faltou -join ', '). Preencha à mão."
             if (-not $hw.Video) { $msg += ' O driver de vídeo pode não estar instalado.' }
@@ -843,6 +890,7 @@ $relogio.Add_Tick({
 $ui.BtnNovo.Add_Click({ Tentar { Limpar-Ficha } })
 
 $ui.BtnSalvar.Add_Click({ Tentar {
+    Completar-Processador
     $ficha = [ordered]@{ Id = $script:IdEditando }
     foreach ($c in $Campos) { $ficha[$c] = Padronizar $c $ui[$c].Text }
     $faltando = @(Listar-Faltando $ficha)
@@ -877,6 +925,9 @@ function Editar-Ficha($id) {
     $p = @((Ler-Dados).Computadores | Where-Object { $_.Id -eq $id })[0]
     if (-not $p) { Atualizar-Lista; return }
     foreach ($c in $Campos) { $ui[$c].Text = [string]$p.$c }
+    # Fichas de antes destes campos: sugere o lançamento e o socket, que só entram no arquivo se a ficha for salva.
+    $script:ProcessadorConsultado = if ($p.Lancamento -or $p.Socket) { $p.Processador } else { $null }
+    Completar-Processador $p.Socket
     $script:IdEditando = $id
     $ui.Modo.Text = "Editando $($p.Computador)"
 }
