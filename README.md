@@ -19,7 +19,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 - **Notes and services:** free text with paragraphs, printed in the PDF.
 - **PDF report:** computers grouped by department, with the shop's logo. Each report is a new file in the `pdfs` folder, with the client, the date and the number of the day, such as `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
 - **Service PDF:** a second report for the shop only, which adds brand and model, serial number and clone number. It is saved as `Assistencia ...` in the same folder.
-- **Upgrade marks:** a blue exclamation mark in the PDFs points out less than 8 GB of RAM, a hard drive without an SSD, and Windows 10 or older.
+- **Upgrade marks:** a blue exclamation mark in the list and in the PDFs points out less than 8 GB of RAM, a hard drive without an SSD, and Windows 10 or older.
 - **Shared folder:** several computers can use the same network folder. Saves wait for each other, and the app warns when a record was changed on another computer while it was open.
 - **Safer data:** every save keeps a backup of the previous version, and "Apagar tudo" (delete all) renames the data file instead of erasing it.
 
@@ -37,7 +37,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
    Get-ChildItem -Recurse | Unblock-File
    ```
 
-3. Open `ABRIR INVENTÁRIO.bat` on each computer. Keep it next to the `data` folder.
+3. Open `ABRIR INVENTÁRIO.bat` on each computer. Keep it next to the `data` folder. A black window appears for a moment and closes when the app opens; if something goes wrong, it stays open with the error.
 4. Click **Ler este computador** (read this computer), fill in the remaining fields and click **Salvar computador** (save computer).
 5. When all the computers are saved, click **Gerar PDF do cliente** (client PDF) or **Gerar PDF da assistência** (service PDF).
 
@@ -93,7 +93,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 - **Observações e serviços realizados:** texto livre com parágrafos, que sai no PDF.
 - **Documento em PDF:** computadores agrupados por setor, com a logo da loja. Cada documento é um arquivo novo na pasta `pdfs`, com o cliente, a data e o número do dia, como `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
 - **PDF da assistência:** um segundo documento, só para a loja, com marca e modelo, número de série e número do clone. Ele é salvo como `Assistencia ...` na mesma pasta.
-- **Marcas de upgrade:** um ponto de exclamação azul nos PDFs aponta menos de 8 GB de memória, HD sem SSD e Windows 10 ou mais antigo.
+- **Marcas de upgrade:** um ponto de exclamação azul na lista e nos PDFs aponta menos de 8 GB de memória, HD sem SSD e Windows 10 ou mais antigo.
 - **Pasta compartilhada:** vários computadores podem usar a mesma pasta de rede. As gravações esperam umas pelas outras, e o programa avisa quando uma ficha foi alterada em outro computador enquanto estava aberta.
 - **Dados mais seguros:** cada gravação guarda uma cópia da versão anterior, e "Apagar tudo" renomeia o arquivo de dados em vez de excluí-lo.
 
@@ -111,7 +111,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
    Get-ChildItem -Recurse | Unblock-File
    ```
 
-3. Abra o `ABRIR INVENTÁRIO.bat` em cada computador. Ele precisa ficar ao lado da pasta `data`.
+3. Abra o `ABRIR INVENTÁRIO.bat` em cada computador. Ele precisa ficar ao lado da pasta `data`. Uma janela preta aparece por um instante e se fecha quando o programa abre; se algo der errado, ela fica aberta com o erro.
 4. Clique em **Ler este computador**, preencha os campos que faltam e clique em **Salvar computador**.
 5. Com todos os computadores salvos, clique em **Gerar PDF do cliente** ou **Gerar PDF da assistência**.
 

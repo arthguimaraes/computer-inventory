@@ -460,6 +460,13 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Inventário de computadores" Width="1340" Height="700" MinWidth="960" MinHeight="560"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#1B1D20" Foreground="#F1F3F5" UseLayoutRounding="True">
+  <Window.Icon>
+    <DrawingImage><DrawingImage.Drawing><DrawingGroup>
+      <GeometryDrawing Brush="#1F6AE0" Geometry="M7,0 H25 A7,7 0 0 1 32,7 V25 A7,7 0 0 1 25,32 H7 A7,7 0 0 1 0,25 V7 A7,7 0 0 1 7,0 Z"/>
+      <GeometryDrawing Brush="White" Geometry="M7,6 H25 A2,2 0 0 1 27,8 V20 A2,2 0 0 1 25,22 H7 A2,2 0 0 1 5,20 V8 A2,2 0 0 1 7,6 Z M13,22 H19 V24.5 H22 V27 H10 V24.5 H13 Z"/>
+      <GeometryDrawing Geometry="M11,14 L14.8,17.6 L21.5,10.4"><GeometryDrawing.Pen><Pen Brush="#1F6AE0" Thickness="3" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen></GeometryDrawing>
+    </DrawingGroup></DrawingImage.Drawing></DrawingImage>
+  </Window.Icon>
   <!-- Troca a barra do Windows pela nossa, mantendo arrastar, redimensionar e duplo clique para maximizar -->
   <WindowChrome.WindowChrome><WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0,1,0,0" CornerRadius="0" UseAeroCaptionButtons="False"/></WindowChrome.WindowChrome>
   <Window.Resources>
@@ -470,6 +477,13 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     <SolidColorBrush x:Key="Suave" Color="#A9B0B8"/>
     <SolidColorBrush x:Key="Azul" Color="#1F6AE0"/>
     <SolidColorBrush x:Key="Foco" Color="#6AA5FF"/>
+
+    <!-- Aviso de salvamento: sobe no canto, espera e some. A linha salva acende em azul e volta ao normal. -->
+    <Storyboard x:Key="MostrarToast">
+      <DoubleAnimationUsingKeyFrames Storyboard.TargetName="Toast" Storyboard.TargetProperty="Opacity"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="0"/><EasingDoubleKeyFrame KeyTime="0:0:0.2" Value="1"/><EasingDoubleKeyFrame KeyTime="0:0:3" Value="1"/><EasingDoubleKeyFrame KeyTime="0:0:3.4" Value="0"/></DoubleAnimationUsingKeyFrames>
+      <DoubleAnimation Storyboard.TargetName="Toast" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" From="16" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+    </Storyboard>
+    <Storyboard x:Key="AcenderLinha"><ColorAnimation Storyboard.TargetProperty="(Control.Background).(SolidColorBrush.Color)" From="#1F6AE0" To="#001F6AE0" Duration="0:0:1.6" FillBehavior="Stop"/></Storyboard>
 
     <Style x:Key="Rotulo" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Suave}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,3"/></Style>
     <Style x:Key="Titulo" TargetType="TextBlock"><Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/><Setter Property="FontSize" Value="18"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
@@ -786,9 +800,11 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                     GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#33383E" Background="Transparent" BorderThickness="0" MinRowHeight="36">
             <DataGrid.Columns>
               <DataGridTextColumn Header="OS" Binding="{Binding OS}" Width="72" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="COMPUTADOR" Binding="{Binding Computador}" Width="1.15*">
-                <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource Celula}"><Setter Property="FontWeight" Value="SemiBold"/></Style></DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
+              <DataGridTemplateColumn Header="COMPUTADOR" SortMemberPath="Computador" Width="1.15*">
+                <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                  <TextBlock Style="{StaticResource Celula}" FontWeight="SemiBold" ToolTip="{Binding Upgrade}"><Run Text="{Binding Computador, Mode=OneWay}"/><Run Text="{Binding Marca, Mode=OneWay}" Foreground="{StaticResource Foco}" FontWeight="Black"/></TextBlock>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
               <DataGridTextColumn Header="SETOR" Binding="{Binding Setor}" Width="*" ElementStyle="{StaticResource Celula}"/>
               <DataGridTextColumn Header="PROCESSADOR" Binding="{Binding Processador}" Width="1.6*" ElementStyle="{StaticResource Celula}"/>
               <DataGridTextColumn Header="MEMÓRIA RAM" Binding="{Binding Memoria}" Width="1.1*" ElementStyle="{StaticResource Celula}"/>
@@ -803,11 +819,23 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
               </DataGridTemplateColumn>
             </DataGrid.Columns>
           </DataGrid>
-          <TextBlock Text="Nenhum computador salvo ainda. Clique em &quot;Ler este computador&quot; para começar." IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Suave}">
-            <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding HasItems, ElementName=Lista}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-          </TextBlock>
+          <StackPanel IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360">
+            <StackPanel.Style><Style TargetType="StackPanel"><Style.Triggers><DataTrigger Binding="{Binding HasItems, ElementName=Lista}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
+            <TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="52" Foreground="#5B636C" HorizontalAlignment="Center"/>
+            <TextBlock Text="Nenhum computador salvo ainda" Style="{StaticResource Titulo}" HorizontalAlignment="Center" Margin="0,16,0,8"/>
+            <TextBlock Text="Clique em &quot;Ler este computador&quot; para preencher a ficha com as peças deste PC. Depois complete o que faltar e salve." TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" Foreground="{StaticResource Suave}"/>
+          </StackPanel>
         </Grid>
       </DockPanel>
+      <Border x:Name="Toast" Grid.ColumnSpan="3" HorizontalAlignment="Right" VerticalAlignment="Bottom" IsHitTestVisible="False" Opacity="0" MaxWidth="420"
+              Background="#33383E" BorderBrush="{StaticResource Foco}" BorderThickness="1" CornerRadius="6" Padding="14,12,20,12">
+        <Border.RenderTransform><TranslateTransform Y="16"/></Border.RenderTransform>
+        <Border.Effect><DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.5"/></Border.Effect>
+        <DockPanel>
+          <Border Width="24" Height="24" CornerRadius="12" Background="{StaticResource Azul}" Margin="0,0,12,0"><TextBlock Text="&#xE73E;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+          <TextBlock x:Name="ToastTexto" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+      </Border>
     </Grid>
   </DockPanel>
   </Border>
@@ -828,7 +856,10 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 '@
 
 # Moldura escura. Em Windows que não aceita o pedido, o contorno fica claro e o resto funciona igual.
-try { Add-Type -Namespace Inventario -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr janela, int atributo, ref int valor, int tamanho);' } catch { }
+try { Add-Type -Namespace Inventario -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr janela, int atributo, ref int valor, int tamanho);
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string nome);' } catch { }
+# Sem um nome próprio, a barra de tarefas agrupa o programa com o PowerShell e usa o ícone dele.
+try { [void][Inventario.Dwm]::SetCurrentProcessExplicitAppUserModelID('Tecnocheck.Inventario') } catch { }
 function Abrir-Xaml([xml]$x) {
     $j = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x))
     $j.Add_SourceInitialized({
@@ -841,7 +872,7 @@ $janela = Abrir-Xaml $xaml
 $janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
-foreach ($n in 'Cliente','Empresa','Logo','Status','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
+foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
                'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
@@ -885,7 +916,8 @@ function Atualizar-Lista {
     $script:Atualizando = $true
     try {
         $linhas = foreach ($p in (Ordenar-Computadores $dados.Computadores)) {
-            [pscustomobject]@{ Id = $p.Id; OS = $p.OS; Computador = $p.Computador; Setor = $p.Setor; Processador = $p.Processador; Memoria = $p.Memoria; Armazenamento = $p.Armazenamento; Tecnico = $p.Tecnico }
+            $trocar = @('Memoria','Armazenamento','Windows' | Where-Object { Precisa-Upgrade $_ $p.$_ } | ForEach-Object { "$($Especificacoes[$_]): $($p.$_)" })
+            [pscustomobject]@{ Marca = $(if ($trocar) { '  !' }); Upgrade = $(if ($trocar) { "Upgrade recomendado`n$($trocar -join "`n")" }); Id = $p.Id; OS = $p.OS; Computador = $p.Computador; Setor = $p.Setor; Processador = $p.Processador; Memoria = $p.Memoria; Armazenamento = $p.Armazenamento; Tecnico = $p.Tecnico }
         }
         $ui.Lista.ItemsSource = @($linhas | Where-Object { $_ })
         $ui.Total.Text = "$(Plural $dados.Computadores.Count) no inventário"
@@ -1039,6 +1071,14 @@ $ui.BtnSalvar.Add_Click({ Tentar {
     Limpar-Ficha
     Atualizar-Lista
     $ui.Status.Text = "$($ficha.Computador) salvo."
+    $ui.ToastTexto.Text = "$($ficha.Computador) salvo"
+    $janela.Resources['MostrarToast'].Begin($janela)
+    $salvo = $ui.Lista.ItemsSource | Where-Object { $_.Id -eq $ficha.Id } | Select-Object -First 1
+    if ($salvo) {
+        $ui.Lista.ScrollIntoView($salvo); $ui.Lista.UpdateLayout()   # a linha só existe depois de aparecer na tela
+        $linha = $ui.Lista.ItemContainerGenerator.ContainerFromItem($salvo)
+        if ($linha) { $janela.Resources['AcenderLinha'].Begin($linha) }
+    }
 } })
 
 function Editar-Ficha($id) {
