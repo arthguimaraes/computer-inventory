@@ -12,12 +12,15 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 
 ### Features
 
-- **Hardware reading:** computer name, processor, RAM, graphics card, storage and Windows edition come from Windows. USB drives are ignored.
+- **Hardware reading:** computer name, processor, RAM, graphics card, storage, Windows edition, brand, model and serial number come from Windows. On custom-built PCs, the motherboard is shown instead of the model, and the serial number is usually empty. USB drives are ignored.
 - **Processor details:** release quarter and motherboard socket are filled in from a built-in table of about 2,200 Intel and AMD processors. Processors not in the table can be typed by hand.
 - **Tidy names:** text typed by hand is completed when it is unambiguous. `i5 7400` becomes `Intel Core i5-7400`, and `ssd 240 e hd 1tb` becomes `SSD 240GB + HDD 1TB`. Anything not recognized stays as typed.
-- **Required fields:** a computer is only saved when all the mandatory fields are filled in. Processor release, socket, clone number and notes are optional.
+- **Required fields:** a computer is only saved when all the mandatory fields are filled in. Processor release, socket, clone number, model, serial number and notes are optional.
 - **Notes and services:** free text with paragraphs, printed in the PDF.
 - **PDF report:** computers grouped by department, with the shop's logo. Each report is a new file in the `pdfs` folder, with the client, the date and the number of the day, such as `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
+- **Service PDF:** a second report for the shop only, which adds brand and model, serial number and clone number. It is saved as `Assistencia ...` in the same folder.
+- **Upgrade marks:** a blue exclamation mark in the PDFs points out less than 8 GB of RAM, a hard drive without an SSD, and Windows 10 or older.
+- **Shared folder:** several computers can use the same network folder. Saves wait for each other, and the app warns when a record was changed on another computer while it was open.
 - **Safer data:** every save keeps a backup of the previous version, and "Apagar tudo" (delete all) renames the data file instead of erasing it.
 
 ### Requirements
@@ -36,7 +39,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 
 3. Open `ABRIR INVENTÁRIO.bat` on each computer. Keep it next to the `data` folder.
 4. Click **Ler este computador** (read this computer), fill in the remaining fields and click **Salvar computador** (save computer).
-5. When all the computers are saved, click **Gerar documento PDF** (generate PDF).
+5. When all the computers are saved, click **Gerar PDF do cliente** (client PDF) or **Gerar PDF da assistência** (service PDF).
 
 ### Customize
 
@@ -52,7 +55,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 | `ABRIR INVENTÁRIO.bat` | Opens the app |
 | `data/logo.png` | Logo used in the window and in the PDF |
 | `data/processadores.csv` | Release quarter and socket of each processor |
-| `data/Testar-Nomes.ps1` | Tests the hardware name completion and the processor lookup |
+| `data/Testar-Nomes.ps1` | Tests the name completion, the processor lookup, the upgrade rules and the model reading |
 
 The records are stored in `data/dados.json`, and the reports in the `pdfs` folder, which is created with the first report. That file and the generated reports hold client data, so `.gitignore` keeps them out of the repository.
 
@@ -65,7 +68,7 @@ powershell -ExecutionPolicy RemoteSigned -File .\data\Testar-Nomes.ps1
 ### Known limitations
 
 - Each folder holds the inventory of one client.
-- Two computers saving at the same moment on a network share can lose a record, because there is no file lock.
+- On a network share, open the folder by the server name (`\\SERVER\folder`). When opened by IP address, Windows may treat the script as coming from the internet and block it.
 - Without the graphics driver installed, the graphics card must be typed by hand.
 - The processor table does not cover older AMD models (Phenom, Athlon II) or AMD A and E series notebooks.
 
@@ -83,12 +86,15 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 
 ### Recursos
 
-- **Leitura do hardware:** nome do computador, processador, memória RAM, placa de vídeo, armazenamento e edição do Windows vêm do próprio Windows. Discos USB são ignorados.
+- **Leitura do hardware:** nome do computador, processador, memória RAM, placa de vídeo, armazenamento, edição do Windows, marca, modelo e número de série vêm do próprio Windows. Em PC montado, a placa-mãe aparece no lugar do modelo, e o número de série costuma ficar vazio. Discos USB são ignorados.
 - **Dados do processador:** o trimestre de lançamento e o socket da placa-mãe vêm de uma tabela com cerca de 2.200 processadores Intel e AMD. Os que não estão na tabela podem ser preenchidos à mão.
 - **Nomes arrumados:** o texto digitado à mão é completado quando não há dúvida. `i5 7400` vira `Intel Core i5-7400`, e `ssd 240 e hd 1tb` vira `SSD 240GB + HDD 1TB`. O que não é reconhecido fica como foi digitado.
-- **Campos obrigatórios:** o computador só é salvo com todos os campos obrigatórios preenchidos. Lançamento do processador, socket, número do clone e observações são opcionais.
+- **Campos obrigatórios:** o computador só é salvo com todos os campos obrigatórios preenchidos. Lançamento do processador, socket, número do clone, modelo, número de série e observações são opcionais.
 - **Observações e serviços realizados:** texto livre com parágrafos, que sai no PDF.
 - **Documento em PDF:** computadores agrupados por setor, com a logo da loja. Cada documento é um arquivo novo na pasta `pdfs`, com o cliente, a data e o número do dia, como `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
+- **PDF da assistência:** um segundo documento, só para a loja, com marca e modelo, número de série e número do clone. Ele é salvo como `Assistencia ...` na mesma pasta.
+- **Marcas de upgrade:** um ponto de exclamação azul nos PDFs aponta menos de 8 GB de memória, HD sem SSD e Windows 10 ou mais antigo.
+- **Pasta compartilhada:** vários computadores podem usar a mesma pasta de rede. As gravações esperam umas pelas outras, e o programa avisa quando uma ficha foi alterada em outro computador enquanto estava aberta.
 - **Dados mais seguros:** cada gravação guarda uma cópia da versão anterior, e "Apagar tudo" renomeia o arquivo de dados em vez de excluí-lo.
 
 ### Requisitos
@@ -107,7 +113,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 
 3. Abra o `ABRIR INVENTÁRIO.bat` em cada computador. Ele precisa ficar ao lado da pasta `data`.
 4. Clique em **Ler este computador**, preencha os campos que faltam e clique em **Salvar computador**.
-5. Com todos os computadores salvos, clique em **Gerar documento PDF**.
+5. Com todos os computadores salvos, clique em **Gerar PDF do cliente** ou **Gerar PDF da assistência**.
 
 ### Personalizar
 
@@ -123,7 +129,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 | `ABRIR INVENTÁRIO.bat` | Abre o programa |
 | `data/logo.png` | Logo usada na janela e no PDF |
 | `data/processadores.csv` | Trimestre de lançamento e socket de cada processador |
-| `data/Testar-Nomes.ps1` | Testa os nomes de hardware completados e a busca do processador |
+| `data/Testar-Nomes.ps1` | Testa os nomes completados, a busca do processador, as regras de upgrade e a leitura do modelo |
 
 As fichas ficam no `data/dados.json`, e os documentos, na pasta `pdfs`, criada junto com o primeiro documento. Esse arquivo e os documentos gerados têm dados do cliente, por isso o `.gitignore` os mantém fora do repositório.
 
@@ -136,7 +142,7 @@ powershell -ExecutionPolicy RemoteSigned -File .\data\Testar-Nomes.ps1
 ### Limitações conhecidas
 
 - Cada pasta guarda o inventário de um cliente só.
-- Dois computadores salvando no mesmo instante em uma pasta de rede podem perder uma ficha, porque não há trava de arquivo.
+- Em pasta de rede, abra pelo nome do servidor (`\\SERVIDOR\pasta`). Pelo endereço IP, o Windows pode tratar o script como vindo da internet e bloquear.
 - Sem o driver de vídeo instalado, a placa de vídeo precisa ser digitada à mão.
 - A tabela de processadores não cobre modelos AMD mais antigos (Phenom, Athlon II) nem notebooks AMD das séries A e E.
 

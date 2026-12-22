@@ -27,13 +27,35 @@ $Especificacoes = [ordered]@{
     Windows       = 'Versão do Windows'
     Tecnico       = 'Técnico'
 }
+# Só saem no PDF da assistência
+$SoAssistencia = [ordered]@{ Modelo = 'Marca e modelo'; Serie = 'Número de série'; Clones = 'Número do clone' }
+$MemoriaMinima = 8   # GB; abaixo disso o PDF marca a memória para upgrade
 $Obrigatorios = [ordered]@{ OS = 'Ordem de serviço'; Computador = 'Computador'; Setor = 'Setor' }
 # Lançamento e socket ficam de fora: nem todo processador está na tabela.
 foreach ($k in $Especificacoes.Keys) { if ($k -notin 'Lancamento','Socket') { $Obrigatorios[$k] = $Especificacoes[$k] } }
 
 # ---------------------------------------------------------------- dados
 
-function Ler-Dados {
+# Um computador por vez mexe no dados.json. Sem isso, dois técnicos salvando juntos pela rede perdem fichas.
+# Quem chega depois espera; a trava é solta sozinha se o programa ou o PC cair.
+$script:Trava = $null
+function Com-Trava([scriptblock]$comTrava) {
+    if ($script:Trava) { return (& $comTrava) }   # já está travado por quem chamou
+    $limite = (Get-Date).AddSeconds(15)
+    while (-not $script:Trava) {
+        try { $script:Trava = [IO.File]::Open("$ArquivoDados.trava", 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch {
+            $falha = $_.Exception.GetBaseException()
+            if ($falha -is [UnauthorizedAccessException]) { throw "Sem permissão para gravar em `"$Pasta`". Confira o compartilhamento da pasta na rede." }
+            if (($falha.HResult -band 0xFFFF) -notin 32, 33) { throw $falha }   # 32 e 33: arquivo em uso por outro computador
+            if ((Get-Date) -gt $limite) { throw 'Outro computador está usando os dados há mais de 15 segundos. Nada foi gravado; tente de novo.' }
+            Start-Sleep -Milliseconds (Get-Random -Minimum 30 -Maximum 120)
+        }
+    }
+    try { & $comTrava } finally { $script:Trava.Dispose(); $script:Trava = $null }
+}
+
+function Ler-Dados { Com-Trava {
     if (-not (Test-Path -LiteralPath $ArquivoDados)) {
         return [pscustomobject]@{ Cliente = $Clientes[0]; Computadores = @() }
     }
@@ -44,7 +66,7 @@ function Ler-Dados {
         Cliente      = if ([string]::IsNullOrWhiteSpace($d.Cliente)) { $Clientes[0] } else { [string]$d.Cliente }
         Computadores = @($d.Computadores | Where-Object { $_ })
     }
-}
+} }
 
 function Gravar-Dados($dados) {
     $json = [pscustomobject]@{
@@ -136,6 +158,22 @@ function Buscar-Processador([string]$nome) {
 $CodigosSocket = @{ 0x15 = 'LGA775'; 0x17 = 'AM2'; 0x1B = 'AM3'; 0x1D = 'LGA1156'; 0x24 = 'LGA1155'; 0x26 = 'LGA2011'; 0x29 = 'FM1'; 0x2A = 'FM2'; 0x2B = 'LGA2011-3'; 0x2D = 'LGA1150'
                     0x31 = 'AM4'; 0x32 = 'LGA1151'; 0x39 = 'LGA2066'; 0x3E = 'LGA1200'; 0x40 = 'LGA1700'; 0x49 = 'AM5'; 0x55 = 'LGA1851' }
 
+# Em PC montado, a fabricante costuma deixar um texto de enfeite no lugar do modelo e do número de série.
+function Limpar-Identificacao([string]$s) {
+    $s = ($s -replace '\s+', ' ').Trim()
+    if ($s -match 'O\.?E\.?M\b|^(?:default string|system (?:manufacturer|product name|version|serial number)|chassis serial number|not (?:applicable|specified|available)|none|n/?a|unknown|invalid|[0\W]+|x+|123456789\d*)$') { '' } else { $s }
+}
+function Descrever-Modelo([string]$marca, [string]$modelo, [string]$versao, [string]$placa) {
+    $marca = Limpar-Identificacao $marca; $modelo = Limpar-Identificacao $modelo; $versao = Limpar-Identificacao $versao
+    if (-not $modelo) { if (Limpar-Identificacao $placa) { return "Placa-mãe $(Limpar-Identificacao $placa)" } else { return $marca } }
+    foreach ($m in 'Dell','Lenovo','HP','ASUS','Acer','Samsung','Positivo','Gigabyte','MSI','LG') {
+        $padrao = switch ($m) { 'HP' { '^(?:hp\b|hewlett)' } 'MSI' { '^(?:msi\b|micro-star)' } 'LG' { '^lg\b' } default { "^$m" } }
+        if ($marca -match $padrao) { $marca = $m; break }
+    }
+    if ($marca -eq 'Lenovo' -and $versao) { $modelo = $versao }   # a Lenovo põe um código em "modelo" e o nome comercial em "versão"
+    if ($modelo -match "^$([regex]::Escape($marca))\b") { $modelo } else { "$marca $modelo".Trim() }
+}
+
 function Ler-Hardware {
     $r = @{}
     # 'NV Hostname' já traz o nome novo mesmo se o PC foi renomeado e ainda não reiniciou.
@@ -146,6 +184,11 @@ function Ler-Hardware {
         $r.Processador = Padronizar-Processador $cpu.Name
         $r.Socket = $CodigosSocket[[int]$cpu.UpgradeMethod]
     } catch { }
+    try {
+        $pc = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop; $placa = @(Get-CimInstance Win32_BaseBoard -ErrorAction Stop)[0]
+        $r.Modelo = Descrever-Modelo $pc.Manufacturer $pc.Model (Get-CimInstance Win32_ComputerSystemProduct -ErrorAction Stop).Version "$($placa.Manufacturer) $($placa.Product)"
+    } catch { }
+    try { $r.Serie = Limpar-Identificacao (Get-CimInstance Win32_BIOS -ErrorAction Stop).SerialNumber } catch { }
     try { $r.Windows = ((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption -replace '^Microsoft\s+', '').Trim() } catch { }
     try { $r.Memoria = Descrever-Memoria (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop) } catch { }
     try { $r.Video = Descrever-Video @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name }) } catch { }
@@ -310,11 +353,36 @@ th:first-child, td:first-child { padding-left: 0; }
 .ficha dl div + div { border-top: .5pt solid #e4e6e9; }
 .ficha dt { font-size: 9pt; color: #6b727a; } .ficha dd { font-size: 9.5pt; overflow-wrap: anywhere; }
 .ficha dl .obs { display: block; } .obs dd { white-space: pre-line; }
+.alerta { color: #1f6ae0; font-size: 1.3em; line-height: 1; margin-left: 1.2mm; } .legenda { font-size: 9pt; color: #6b727a; margin: -1mm 0 2mm; } .legenda .alerta { margin: 0 .6mm 0 0; }
 .vazio { color: #6b727a; font-style: italic; }
 @media screen { body { max-width: 210mm; margin: 0 auto; } }
 '@
 
-function Montar-Documento($dados) {
+# Peças que o PDF marca com "!": pouca memória, só HD (sem SSD) e Windows que a Microsoft não atualiza mais.
+function Precisa-Upgrade([string]$campo, [string]$valor) {
+    switch ($campo) {
+        'Memoria' {
+            $gb = 0
+            foreach ($m in [regex]::Matches($valor, '(?i)(?:(\d+)\s*x\s*)?(\d+)\s*(GB|MB)')) {
+                $gb += $(if ($m.Groups[1].Success) { [int]$m.Groups[1].Value } else { 1 }) * [int]$m.Groups[2].Value / $(if ($m.Groups[3].Value -eq 'MB') { 1024 } else { 1 })
+            }
+            $gb -gt 0 -and $gb -lt $MemoriaMinima
+        }
+        'Armazenamento' { $valor -match '\bHDD?\b' -and $valor -notmatch 'SSD|NVMe|M\.2|eMMC' }
+        'Windows'       { $valor -match 'Windows\s*(?:XP|Vista|7|8|10)\b' }
+        default         { $false }
+    }
+}
+$Alerta = '<b class=alerta aria-label="Upgrade recomendado">!</b>'
+function Valor($pc, $campo) { "$(V $pc.$campo)$(if (Precisa-Upgrade $campo $pc.$campo) { $Alerta })" }
+
+function Montar-Documento($dados, [switch]$Assistencia) {
+    $titulo = 'Inventário de computadores'
+    $campos = [ordered]@{}; foreach ($k in $Especificacoes.Keys) { $campos[$k] = $Especificacoes[$k] }
+    if ($Assistencia) {
+        $titulo = 'Inventário para uso interno da assistência'
+        foreach ($k in $SoAssistencia.Keys) { $campos[$k] = $SoAssistencia[$k] }
+    }
     $pcs = @(Ordenar-Computadores $dados.Computadores)
     $setores = @($pcs | Group-Object { ([string]$_.Setor).Trim() } | Sort-Object { Chave-Ordem $_.Name })
     $nomeSetor = { param($n) if ($n) { Esc $n } else { 'Setor não informado' } }
@@ -322,45 +390,41 @@ function Montar-Documento($dados) {
     $maior = ($setores | Measure-Object Count -Maximum).Maximum
     $linhasSetor = foreach ($s in $setores) { "<tr><td>$(& $nomeSetor $s.Name)</td><td class=barra><i style=`"width:$([int](100 * $s.Count / $maior))%`"></i></td><td class=num>$($s.Count)</td></tr>" }
     $linhasGeral = foreach ($p in $pcs) {
-        "<tr><td class=num>$(V $p.OS)</td><td class=num><b>$(V $p.Computador)</b></td><td>$(V $p.Setor)</td><td>$(V $p.Processador)</td><td>$(V $p.Memoria)</td><td>$(V $p.Armazenamento)</td></tr>"
+        "<tr><td class=num>$(V $p.OS)</td><td class=num><b>$(V $p.Computador)</b></td><td>$(V $p.Setor)</td><td>$(V $p.Processador)</td><td>$(Valor $p 'Memoria')</td><td>$(Valor $p 'Armazenamento')</td></tr>"
     }
     $fichas = foreach ($s in $setores) {
         "<h2>$(& $nomeSetor $s.Name) <small>$(Plural $s.Count)</small></h2><div class=grade>"
         foreach ($p in $s.Group) {
-            $itens = foreach ($k in $Especificacoes.Keys) { "<div><dt>$($Especificacoes[$k])</dt><dd>$(V $p.$k)</dd></div>" }
+            $itens = foreach ($k in $campos.Keys) { "<div><dt>$($campos[$k])</dt><dd>$(Valor $p $k)</dd></div>" }
             if (-not [string]::IsNullOrWhiteSpace($p.Observacoes)) { $itens = @($itens) + "<div class=obs><dt>Observações e Serviços realizados</dt><dd>$(Esc $p.Observacoes)</dd></div>" }
             "<section class=ficha><div class=topo><h3>$(V $p.Computador)</h3><span class=os>OS $(V $p.OS)</span></div><dl>$($itens -join '')</dl></section>"
         }
         '</div>'
     }
+    $legenda = if ("$linhasGeral$fichas".Contains($Alerta)) { "<p class=legenda>$Alerta Upgrade recomendado</p>" }
     $logo = if (Test-Path -LiteralPath $ArquivoLogo) { "<img alt=`"$(Esc $Empresa)`" src=`"data:image/png;base64,$([Convert]::ToBase64String([IO.File]::ReadAllBytes($ArquivoLogo)))`">" }
 @"
-<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Inventário de computadores - $(Esc $dados.Cliente)</title><style>$Estilo</style></head><body>
-<header>$logo<p>Inventário de computadores</p><h1>$(Esc $dados.Cliente)</h1>
+<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>$titulo - $(Esc $dados.Cliente)</title><style>$($Estilo.Replace('content: "Inventário de computadores"', "content: `"$titulo`""))</style></head><body>
+<header>$logo<p>$titulo</p><h1>$(Esc $dados.Cliente)</h1>
 <dl class=dados><div><dt>Data</dt><dd>$((Get-Date).ToString('dd/MM/yyyy'))</dd></div><div><dt>Total</dt><dd>$(Plural $pcs.Count)</dd></div><div><dt>Elaborado por</dt><dd>$(Esc $Empresa)</dd></div></dl></header>
 <main><h2>Computadores por setor</h2>
 <table class=setores><thead><tr><th>Setor</th><th></th><th class=num>Quantidade</th></tr></thead><tbody>$($linhasSetor -join '')</tbody><tfoot><tr><td>Total</td><td></td><td class=num>$($pcs.Count)</td></tr></tfoot></table>
-<h2>Relação geral</h2>
+<h2>Relação geral</h2>$legenda
 <table><thead><tr><th>OS</th><th>Computador</th><th>Setor</th><th>Processador</th><th>Memória RAM</th><th>Armazenamento</th></tr></thead><tbody>$($linhasGeral -join '')</tbody></table>
 <div class=fichas>$($fichas -join '')</div></main>
 </body></html>
 "@
 }
 
-function Gerar-Documento($dados) {
+function Gerar-Documento($dados, [switch]$Assistencia) {
     # Devolve o caminho do PDF; se não houver Edge/Chrome utilizável, devolve o do HTML.
     $limpo = ($dados.Cliente -replace '[^\p{L}\p{Nd} ._-]', ' ' -replace '\s+', ' ').Trim()
-    # Cada documento é um arquivo novo: "Inventario CLIENTE - 22-12-2026 - 1", depois "- 2"... A contagem recomeça a cada dia.
-    [void](New-Item -ItemType Directory -Force $PastaPdfs)
-    $nome  = "$("Inventario $limpo".Trim()) - $(Get-Date -Format 'dd-MM-yyyy') - "
-    $maior = (Get-ChildItem -LiteralPath $PastaPdfs -File | ForEach-Object { if ($_.BaseName -match "^$([regex]::Escape($nome))(\d+)$") { [int]$Matches[1] } } | Measure-Object -Maximum).Maximum
-    $base  = Join-Path $PastaPdfs "$nome$($maior + 1)"
     $temp  = Join-Path ([IO.Path]::GetTempPath()) ('inventario_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $temp | Out-Null
     try {
         $html = Join-Path $temp 'inventario.html'
         $pdf  = Join-Path $temp 'inventario.pdf'
-        [IO.File]::WriteAllText($html, (Montar-Documento $dados), (New-Object Text.UTF8Encoding $true))
+        [IO.File]::WriteAllText($html, (Montar-Documento $dados -Assistencia:$Assistencia), (New-Object Text.UTF8Encoding $true))
         $navegador = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
                        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") |
                      Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
@@ -371,10 +435,18 @@ function Gerar-Documento($dados) {
             if (-not $proc.WaitForExit(60000)) { try { $proc.Kill() } catch { } }
             for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $pdf); $i++) { Start-Sleep -Milliseconds 250 }
         }
-        if (Test-Path -LiteralPath $pdf) { $origem = $pdf; $destino = "$base.pdf" } else { $origem = $html; $destino = "$base.html" }
-        try { [IO.File]::Copy($origem, $destino, $false) }   # $false: nunca escreve por cima de um documento já gerado
-        catch { throw "Não consegui gravar `"$destino`". Confira se há espaço e permissão na pasta pdfs e tente de novo." }
-        $destino
+        $origem = if (Test-Path -LiteralPath $pdf) { $pdf } else { $html }
+        # Cada documento é um arquivo novo: "Inventario CLIENTE - 22-12-2026 - 1", depois "- 2"... A contagem recomeça a cada dia.
+        # Com a trava, dois computadores gerando juntos não pegam o mesmo número.
+        Com-Trava {
+            [void](New-Item -ItemType Directory -Force $PastaPdfs)
+            $nome    = "$("$(if ($Assistencia) { 'Assistencia' } else { 'Inventario' }) $limpo".Trim()) - $(Get-Date -Format 'dd-MM-yyyy') - "
+            $maior   = (Get-ChildItem -LiteralPath $PastaPdfs -File | ForEach-Object { if ($_.BaseName -match "^$([regex]::Escape($nome))(\d+)$") { [int]$Matches[1] } } | Measure-Object -Maximum).Maximum
+            $destino = Join-Path $PastaPdfs "$nome$($maior + 1)$([IO.Path]::GetExtension($origem))"
+            try { [IO.File]::Copy($origem, $destino, $false) }   # $false: nunca escreve por cima de um documento já gerado
+            catch { throw "Não consegui gravar `"$destino`". Confira se há espaço e permissão na pasta pdfs e tente de novo." }
+            $destino
+        }
     } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -693,6 +765,10 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="VERSÃO DO WINDOWS" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Windows"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DO CLONE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Clones" ToolTip="Mais de um clone? Separe com vírgula."/></StackPanel>
               </UniformGrid>
+              <UniformGrid Columns="2">
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="MARCA E MODELO (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Modelo"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DE SÉRIE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Serie"/></StackPanel>
+              </UniformGrid>
               <TextBlock Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/>
             </StackPanel>
           </ScrollViewer>
@@ -700,8 +776,9 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       </Border>
       <DockPanel Grid.Column="2">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar documento PDF" Margin="0"/>
-          <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22"/>
+          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar PDF do cliente" Margin="0"/>
+          <Button x:Name="BtnPDFAssistencia" DockPanel.Dock="Right" Content="Gerar PDF da assistência" ToolTip="Inclui marca e modelo, número de série e número do clone" Margin="12,0,8,0"/>
+          <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
         <Button x:Name="BtnExcluir" DockPanel.Dock="Bottom" Style="{StaticResource Perigo}" Content="Excluir selecionado" HorizontalAlignment="Left" Margin="0,12,0,0"/>
         <Grid>
@@ -761,14 +838,14 @@ function Abrir-Xaml([xml]$x) {
 }
 
 $janela = Abrir-Xaml $xaml
-$janela.Height = [math]::Min(940, [Windows.SystemParameters]::WorkArea.Height)
+$janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
-foreach ($n in 'Cliente','Empresa','Logo','Status','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
-               'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Observacoes') {
+foreach ($n in 'Cliente','Empresa','Logo','Status','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
+               'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
-$Campos = 'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Observacoes'
+$Campos = 'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes'
 $script:IdEditando = $null
 $script:Atualizando = $false
 
@@ -882,7 +959,7 @@ $janela.Add_PreviewMouseLeftButtonUp({
 # A leitura roda em segundo plano, para a janela não travar e a animação do botão aparecer.
 # Enquanto isso a ficha não pode ser salva nem trocada, senão o hardware cairia na ficha de outro computador.
 function Travar-Janela([bool]$travar) {
-    foreach ($n in 'BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnExcluir','BtnApagarTudo','Lista') { $ui[$n].IsEnabled = -not $travar }
+    foreach ($n in 'BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcluir','BtnApagarTudo','Lista') { $ui[$n].IsEnabled = -not $travar }
 }
 
 $ui.BtnLer.Add_Click({ Tentar {
@@ -932,22 +1009,33 @@ $ui.BtnSalvar.Add_Click({ Tentar {
         return
     }
 
-    # Relê o arquivo antes de gravar: outra pessoa pode ter salvo pela rede.
-    $dados = Ler-Dados
-    $outros = @($dados.Computadores | Where-Object { $_.Id -ne $script:IdEditando })
-    $igual = $outros | Where-Object { $_.Computador -eq $ficha.Computador -and $_.Setor -eq $ficha.Setor } | Select-Object -First 1
-    if ($igual) {
-        if ((Perguntar "$($ficha.Computador) do setor $($ficha.Setor) já está no inventário (OS $($igual.OS)). Substituir a ficha existente?") -ne 'Yes') { return }
-        $outros = @($outros | Where-Object { $_.Id -ne $igual.Id })
+    # Confere e grava de uma vez, com o arquivo travado. Se surgir uma dúvida, solta a trava, pergunta e confere tudo de novo.
+    $confirmado = @()
+    while ($duvida = Com-Trava {
+        $dados = Ler-Dados
+        if ($script:IdEditando) {
+            $atual = [string]($dados.Computadores | Where-Object { $_.Id -eq $script:IdEditando } | ConvertTo-Json)
+            if ($atual -cne $script:FichaAberta -and "aberta $atual" -cnotin $confirmado) {
+                $oQueHouve = if ($atual) { 'alterada' } else { 'excluída' }
+                return @{ Chave = "aberta $atual"; Texto = "A ficha de $($ficha.Computador) foi $oQueHouve em outro computador enquanto estava aberta aqui. Salvar a sua versão mesmo assim?" }
+            }
+        }
+        $outros = @($dados.Computadores | Where-Object { $_.Id -ne $script:IdEditando })
+        $igual = $outros | Where-Object { $_.Computador -eq $ficha.Computador -and $_.Setor -eq $ficha.Setor } | Select-Object -First 1
+        if ($igual) {
+            if ("igual $($igual.Id)" -notin $confirmado) { return @{ Chave = "igual $($igual.Id)"; Texto = "$($ficha.Computador) do setor $($ficha.Setor) já está no inventário (OS $($igual.OS)). Substituir a ficha existente?" } }
+            $outros = @($outros | Where-Object { $_.Id -ne $igual.Id })
+        }
+        $mesmaOS = $outros | Where-Object { $_.OS -eq $ficha.OS } | Select-Object -First 1
+        if ($mesmaOS -and "os $($mesmaOS.Id)" -notin $confirmado) { return @{ Chave = "os $($mesmaOS.Id)"; Texto = "A OS $($ficha.OS) já está em $($mesmaOS.Computador) ($($mesmaOS.Setor)). Salvar assim mesmo?" } }
+        if (-not $ficha.Id) { $ficha.Id = [guid]::NewGuid().ToString() }
+        $dados.Computadores = @($outros) + [pscustomobject]$ficha
+        Gravar-Cabecalho $dados
+        Gravar-Dados $dados
+    }) {
+        if ((Perguntar $duvida.Texto) -ne 'Yes') { return }
+        $confirmado += $duvida.Chave
     }
-    $mesmaOS = $outros | Where-Object { $_.OS -eq $ficha.OS } | Select-Object -First 1
-    if ($mesmaOS) {
-        if ((Perguntar "A OS $($ficha.OS) já está em $($mesmaOS.Computador) ($($mesmaOS.Setor)). Salvar assim mesmo?") -ne 'Yes') { return }
-    }
-    if (-not $ficha.Id) { $ficha.Id = [guid]::NewGuid().ToString() }
-    $dados.Computadores = @($outros) + [pscustomobject]$ficha
-    Gravar-Cabecalho $dados
-    Gravar-Dados $dados
     Limpar-Ficha
     Atualizar-Lista
     $ui.Status.Text = "$($ficha.Computador) salvo."
@@ -956,6 +1044,7 @@ $ui.BtnSalvar.Add_Click({ Tentar {
 function Editar-Ficha($id) {
     $p = @((Ler-Dados).Computadores | Where-Object { $_.Id -eq $id })[0]
     if (-not $p) { Atualizar-Lista; return }
+    $script:FichaAberta = [string]($p | ConvertTo-Json)   # para saber, ao salvar, se outro computador mexeu nela
     foreach ($c in $Campos) { $ui[$c].Text = [string]$p.$c }
     # Fichas de antes destes campos: sugere o lançamento e o socket, que só entram no arquivo se a ficha for salva.
     $script:ProcessadorConsultado = if ($p.Lancamento -or $p.Socket) { $p.Processador } else { $null }
@@ -984,9 +1073,11 @@ $ui.BtnExcluir.Add_Click({ Tentar {
     $sel = $ui.Lista.SelectedItem
     if (-not $sel) { Avisar 'Selecione um computador na lista.'; return }
     if ((Perguntar "Excluir $($sel.Computador) ($($sel.Setor), OS $($sel.OS)) do inventário?") -ne 'Yes') { return }
-    $dados = Ler-Dados
-    $dados.Computadores = @($dados.Computadores | Where-Object { $_.Id -ne $sel.Id })
-    Gravar-Dados $dados
+    Com-Trava {
+        $dados = Ler-Dados
+        $dados.Computadores = @($dados.Computadores | Where-Object { $_.Id -ne $sel.Id })
+        Gravar-Dados $dados
+    }
     Limpar-Ficha
     Atualizar-Lista
     $ui.Status.Text = "$($sel.Computador) excluído."
@@ -996,14 +1087,14 @@ $ui.BtnApagarTudo.Add_Click({ Tentar {
     $texto = "Apagar TODOS os dados: as fichas de todos os computadores e o nome do cliente?`n`nO arquivo atual fica guardado na pasta, com o nome dados_apagados e a data."
     # 'No' é o botão padrão: um Enter sem querer não apaga nada.
     if ((Perguntar $texto -padrao 'No') -ne 'Yes') { return }
-    Apagar-Dados
+    Com-Trava { Apagar-Dados }
     $ui.Cliente.Text = $Clientes[0]
     Limpar-Ficha
     Atualizar-Lista
     $ui.Status.Text = 'Todos os dados foram apagados.'
 } })
 
-$ui.BtnPDF.Add_Click({ Tentar {
+function Gerar-Pdf([switch]$Assistencia) { Tentar {
     $dados = Ler-Dados
     if (-not $dados.Computadores.Count) { Avisar 'Nenhum computador salvo ainda.'; return }
     $incompletos = @(Ordenar-Computadores $dados.Computadores | Where-Object { @(Listar-Faltando $_).Count })
@@ -1011,19 +1102,22 @@ $ui.BtnPDF.Add_Click({ Tentar {
         $nomes = ($incompletos | Select-Object -First 10 | ForEach-Object { "$($_.Computador) ($($_.Setor)): $(@(Listar-Faltando $_) -join ', ')" }) -join "`n"
         if ((Perguntar "Há $($incompletos.Count) ficha(s) incompleta(s), que sairão como `"Não informado`":`n`n$nomes`n`nGerar assim mesmo?") -ne 'Yes') { return }
     }
-    Gravar-Cabecalho $dados
-    Gravar-Dados $dados
+    $dados = Com-Trava { $lidos = Ler-Dados; Gravar-Cabecalho $lidos; Gravar-Dados $lidos; $lidos }   # relê: a pergunta acima pode ter demorado
     Mostrar-Ocupado 'Gerando o documento...'
-    $arquivo = Gerar-Documento $dados
+    $arquivo = Gerar-Documento $dados -Assistencia:$Assistencia
     if ($arquivo -like '*.pdf') { $ui.Status.Text = "Documento gerado: $arquivo" }
     else { $ui.Status.Text = 'Não encontrei o Edge para gerar o PDF. Abri a versão web: use Ctrl+P e "Salvar como PDF".' }
     Start-Process -FilePath $arquivo
-} })
+} }
+$ui.BtnPDF.Add_Click({ Gerar-Pdf })
+$ui.BtnPDFAssistencia.Add_Click({ Gerar-Pdf -Assistencia })
 
 $janela.Add_Closing({
     try {
-        $dados = Ler-Dados
-        if ($dados.Cliente -ne $ui.Cliente.Text.Trim()) { Gravar-Cabecalho $dados; Gravar-Dados $dados }
+        Com-Trava {
+            $dados = Ler-Dados
+            if ($dados.Cliente -ne $ui.Cliente.Text.Trim()) { Gravar-Cabecalho $dados; Gravar-Dados $dados }
+        }
     } catch { }
 })
 
