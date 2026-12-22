@@ -611,8 +611,22 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     </Storyboard>
     <Storyboard x:Key="AcenderLinha"><ColorAnimation Storyboard.TargetProperty="(Control.Background).(SolidColorBrush.Color)" From="#1F6AE0" To="#001F6AE0" Duration="0:0:1.6" FillBehavior="Stop"/></Storyboard>
 
-    <Style x:Key="Rotulo" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Suave}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,3"/></Style>
+    <Style x:Key="Rotulo" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Suave}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,3"/>
+      <Style.Triggers><DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=StackPanel}}" Value="True"><Setter Property="Foreground" Value="{StaticResource Foco}"/></DataTrigger></Style.Triggers>
+    </Style>
     <Style x:Key="Titulo" TargetType="TextBlock"><Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/><Setter Property="FontSize" Value="18"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+
+    <!-- Divisão da ficha: ícone (Tag), nome e uma linha fina até a borda -->
+    <Style x:Key="Secao" TargetType="ContentControl">
+      <Setter Property="Focusable" Value="False"/><Setter Property="Margin" Value="0,2,0,6"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContentControl">
+        <DockPanel>
+          <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource Foco}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <TextBlock Text="{TemplateBinding Content}" FontFamily="Bahnschrift, Segoe UI" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+          <Rectangle Height="1" Fill="#1CFFFFFF" VerticalAlignment="Center"/>
+        </DockPanel>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
 
     <!-- Botões: ao passar o mouse, um véu da cor do texto aparece por cima do fundo -->
     <Style TargetType="Button">
@@ -646,6 +660,9 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     <Style x:Key="Principal" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Azul}"/><Setter Property="BorderBrush" Value="{StaticResource Azul}"/><Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
     <!-- "Ler este computador" só fica desativado durante a leitura: cinza, com o arco girando -->
     <Style x:Key="Leitura" TargetType="Button" BasedOn="{StaticResource Principal}">
+      <Setter Property="ContentTemplate"><Setter.Value><DataTemplate>
+        <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="16" FontWeight="Normal" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel>
+      </DataTemplate></Setter.Value></Setter>
       <Style.Triggers><Trigger Property="IsEnabled" Value="False">
         <Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="#4D545C"/><Setter Property="BorderBrush" Value="#4D545C"/>
         <Setter Property="AutomationProperties.Name" Value="Lendo computador..."/>
@@ -733,7 +750,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Setter Property="CaretBrush" Value="{StaticResource Texto}"/>
       <Setter Property="SelectionBrush" Value="{StaticResource Foco}"/>
       <Setter Property="Padding" Value="7,6"/>
-      <Setter Property="Margin" Value="0,0,0,9"/>
+      <Setter Property="Margin" Value="0,0,0,7"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Grid>
@@ -768,7 +785,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Setter Property="StaysOpenOnEdit" Value="True"/>
       <Setter Property="MaxDropDownHeight" Value="280"/>
       <Setter Property="Foreground" Value="{StaticResource Texto}"/>
-      <Setter Property="Margin" Value="0,0,0,9"/>
+      <Setter Property="Margin" Value="0,0,0,7"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ComboBox">
           <Grid>
@@ -933,39 +950,46 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Grid.ColumnDefinitions><ColumnDefinition Width="400"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <Border Background="{StaticResource Painel}" CornerRadius="6" Padding="18,16,10,16">
         <DockPanel>
-          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,14"/>
-          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
-            <Button x:Name="BtnSalvar" Style="{StaticResource Claro}" Content="Salvar computador"/>
-            <Button x:Name="BtnNovo" Content="Limpar ficha"/>
-          </StackPanel>
+          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,12"/>
+          <Border DockPanel.Dock="Bottom" BorderBrush="#1CFFFFFF" BorderThickness="0,1,0,0" Margin="0,10,8,0" Padding="0,12,0,0">
+            <DockPanel>
+              <Button x:Name="BtnNovo" DockPanel.Dock="Right" Content="Limpar ficha" Margin="0"/>
+              <Button x:Name="BtnSalvar" Style="{StaticResource Claro}" Content="Salvar computador"/>
+            </DockPanel>
+          </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel Margin="0,0,8,0">
-              <TextBlock x:Name="Modo" Text="Nova ficha" Style="{StaticResource Titulo}" Margin="0,0,0,10"/>
+              <DockPanel Margin="0,0,0,8">
+                <Border Width="3" CornerRadius="1.5" Margin="0,1,9,1" Background="{StaticResource Foco}"/>
+                <TextBlock x:Name="Modo" Text="Nova ficha" Style="{StaticResource Titulo}" TextTrimming="CharacterEllipsis"/>
+              </DockPanel>
               <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="ORDEM DE SERVIÇO" Style="{StaticResource Rotulo}"/><TextBox x:Name="OS"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="COMPUTADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Computador"/></StackPanel>
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="SETOR" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Setor"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="TÉCNICO" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Tecnico"/></StackPanel>
               </UniformGrid>
-              <UniformGrid Columns="2" Margin="0,8,0,0">
+              <ContentControl Style="{StaticResource Secao}" Tag="&#xE950;" Content="Peças"/>
+              <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Processador"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="MEMÓRIA RAM" Style="{StaticResource Rotulo}"/><TextBox x:Name="Memoria"/></StackPanel>
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="LANÇAMENTO DO PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Lancamento"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="SOCKET DA PLACA-MÃE" Style="{StaticResource Rotulo}"/><TextBox x:Name="Socket"/></StackPanel>
               </UniformGrid>
-              <TextBlock Text="PLACA DE VÍDEO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Video"/>
-              <TextBlock Text="ARMAZENAMENTO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Armazenamento"/>
+              <StackPanel><TextBlock Text="PLACA DE VÍDEO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Video"/></StackPanel>
+              <StackPanel><TextBlock Text="ARMAZENAMENTO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Armazenamento"/></StackPanel>
               <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="FONTE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Fonte"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="GABINETE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Gabinete"/></StackPanel>
-                <StackPanel Margin="0,0,6,0"><TextBlock Text="VERSÃO DO WINDOWS" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Windows"/></StackPanel>
-                <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DO CLONE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Clones" ToolTip="Mais de um clone? Separe com vírgula."/></StackPanel>
               </UniformGrid>
+              <ContentControl Style="{StaticResource Secao}" Tag="&#xE946;" Content="Outras informações"/>
               <UniformGrid Columns="2">
-                <StackPanel Margin="0,0,6,0"><TextBlock Text="MARCA E MODELO (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Modelo"/></StackPanel>
-                <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DE SÉRIE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Serie"/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="VERSÃO DO WINDOWS" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Windows"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="Nº DO CLONE"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Clones" ToolTip="Mais de um clone? Separe com vírgula."/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="MARCA E MODELO"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Modelo"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="Nº DE SÉRIE"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Serie"/></StackPanel>
               </UniformGrid>
-              <TextBlock Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/>
+              <StackPanel><TextBlock Style="{StaticResource Rotulo}"><Run Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/></StackPanel>
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
