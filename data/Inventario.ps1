@@ -771,6 +771,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     </Style>
 
     <Style TargetType="ComboBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Foreground" Value="{StaticResource Texto}"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ComboBoxItem">
