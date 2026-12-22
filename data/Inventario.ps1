@@ -442,6 +442,7 @@ function Valor($pc, $campo) { "$(V $pc.$campo)$(if (Precisa-Upgrade $campo $pc.$
 function Montar-Documento($dados, [switch]$Assistencia) {
     $titulo = 'Inventário de computadores'
     $campos = [ordered]@{}; foreach ($k in $Especificacoes.Keys) { $campos[$k] = $Especificacoes[$k] }
+    $campos.Lancamento = 'Lançamento'   # o nome inteiro quebra em duas linhas
     if (-not $Assistencia) { $campos.Remove('Tecnico') } else {
         $titulo = 'Inventário para uso interno da assistência'
         foreach ($k in $SoAssistencia.Keys) { $campos[$k] = $SoAssistencia[$k] }
@@ -458,7 +459,8 @@ function Montar-Documento($dados, [switch]$Assistencia) {
     $fichas = foreach ($s in $setores) {
         "<h2>$(& $nomeSetor $s.Name) <small>$(Plural $s.Count)</small></h2><div class=grade>"
         foreach ($p in $s.Group) {
-            $itens = foreach ($k in $campos.Keys) { "<div><dt>$($campos[$k])</dt><dd>$(Valor $p $k)</dd></div>" }
+            # Campo opcional em branco não sai para o cliente; para a assistência, sim, porque mostra o que falta levantar.
+            $itens = foreach ($k in $campos.Keys) { if (-not $Assistencia -and -not $Obrigatorios.Contains($k) -and [string]::IsNullOrWhiteSpace($p.$k)) { continue }; "<div><dt>$($campos[$k])</dt><dd>$(Valor $p $k)</dd></div>" }
             if (-not [string]::IsNullOrWhiteSpace($p.Observacoes)) { $itens = @($itens) + "<div class=obs><dt>Observações e Serviços realizados</dt><dd>$(Esc $p.Observacoes)</dd></div>" }
             "<section class=ficha><div class=topo><h3>$(V $p.Computador)</h3><span class=os>OS $(V $p.OS)</span></div><dl>$($itens -join '')</dl></section>"
         }
@@ -654,7 +656,35 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     </Style>
     <Style x:Key="Claro" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Texto}"/><Setter Property="BorderBrush" Value="{StaticResource Texto}"/><Setter Property="Foreground" Value="#1B1D20"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
     <Style x:Key="Perigo" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FF9A91"/><Setter Property="BorderBrush" Value="#FF9A91"/></Trigger></Style.Triggers>
+      <Setter Property="Foreground" Value="#FF9A91"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="#8A4A46"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#FF9A91"/></Trigger></Style.Triggers>
+    </Style>
+    <!-- Resumo de upgrades: clicado, a lista mostra só esses -->
+    <Style x:Key="Filtro" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{StaticResource Foco}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Linha}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="ToolTip" Value="Mostrar só estes na lista"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="13" Padding="12,4">
+            <StackPanel Orientation="Horizontal">
+              <ContentPresenter VerticalAlignment="Center"/>
+              <TextBlock x:Name="fechar" Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="9" Margin="8,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="fechar" Property="Visibility" Value="Visible"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="Background" Value="{StaticResource Azul}"/><Setter Property="Foreground" Value="White"/><Setter Property="ToolTip" Value="Mostrar todos de novo"/></Trigger>
+      </Style.Triggers>
     </Style>
     <Style x:Key="Icone" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="14"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Padding" Value="7"/><Setter Property="Margin" Value="0"/></Style>
 
@@ -908,9 +938,12 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       </Border>
       <DockPanel Grid.Column="2">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar PDF do cliente" Margin="0"/>
-          <Button x:Name="BtnPDFAssistencia" DockPanel.Dock="Right" Content="Gerar PDF da assistência" ToolTip="Inclui marca e modelo, número de série e número do clone" Margin="12,0,8,0"/>
-          <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22" TextTrimming="CharacterEllipsis"/>
+          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar PDF do cliente" Margin="0" VerticalAlignment="Center"/>
+          <Button x:Name="BtnPDFAssistencia" DockPanel.Dock="Right" Content="Gerar PDF da assistência" ToolTip="Inclui marca e modelo, número de série e número do clone" Margin="12,0,8,0" VerticalAlignment="Center"/>
+          <WrapPanel VerticalAlignment="Center">
+            <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22" TextTrimming="CharacterEllipsis" Margin="0,0,14,0"/>
+            <ToggleButton x:Name="FiltroUpgrade" Style="{StaticResource Filtro}" Visibility="Collapsed"/>
+          </WrapPanel>
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" LastChildFill="False">
           <Button x:Name="BtnExcluir" Style="{StaticResource Perigo}" Content="Excluir selecionado"/>
@@ -993,7 +1026,7 @@ $janela = Abrir-Xaml $xaml
 $janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
-foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
+foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','FiltroUpgrade','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
                'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
@@ -1034,6 +1067,8 @@ function Mostrar-Ocupado($texto) {
 
 $Linhas = New-Object 'Collections.ObjectModel.ObservableCollection[object]'   # a mesma coleção sempre, para não perder a ordenação escolhida
 $ui.Lista.ItemsSource = $Linhas
+$ui.FiltroUpgrade.Add_Checked({ $ui.Lista.Items.Filter = [Predicate[object]]{ [bool]$args[0].Marca } })
+$ui.FiltroUpgrade.Add_Unchecked({ $ui.Lista.Items.Filter = $null })
 function Marca-Arquivo { "$ArquivoDados|$([IO.File]::GetLastWriteTimeUtc($ArquivoDados).Ticks)" }
 
 function Atualizar-Lista {
@@ -1047,6 +1082,10 @@ function Atualizar-Lista {
         $Linhas.Clear(); foreach ($l in $novas) { $Linhas.Add($l) }
         if ($script:IdEditando) { $ui.Lista.SelectedItem = $Linhas | Where-Object { $_.Id -eq $script:IdEditando } | Select-Object -First 1 }
         $ui.Total.Text = "$(Plural $dados.Computadores.Count) no inventário"
+        $n = @($novas | Where-Object { $_.Marca }).Count
+        $ui.FiltroUpgrade.Content = "$n para upgrade"
+        $ui.FiltroUpgrade.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }
+        if (-not $n) { $ui.FiltroUpgrade.IsChecked = $false }
         $sugestoes = @{ Setor = @(); Tecnico = $Tecnicos; Fonte = @('ATX 200W','ATX 350W','ATX 500W'); Gabinete = @('Básico','Notebook')
                          Windows = @('Windows 11 Pro','Windows 11 Home','Windows 10 Pro','Windows 10 Home') }
         foreach ($c in $sugestoes.Keys) {
@@ -1100,6 +1139,7 @@ function Trocar-Cliente {
         } catch { Usar-Cliente $anterior; $ui.Cliente.Text = $anterior; throw }
         $vigia.Arquivo = $ArquivoDados
         if ($script:IdEditando) { Limpar-Ficha }
+        $ui.FiltroUpgrade.IsChecked = $false
         $ui.Cliente.ItemsSource = @(@($ui.Cliente.ItemsSource) + $Cliente | Sort-Object -Unique)
         $ui.Cliente.Text = $Cliente
         Atualizar-Lista
@@ -1256,7 +1296,8 @@ $ui.BtnSalvar.Add_Click({ Tentar {
     $ui.ToastTexto.Text = "$($ficha.Computador) salvo"
     $janela.Resources['MostrarToast'].Begin($janela)
     $salvo = $ui.Lista.ItemsSource | Where-Object { $_.Id -eq $ficha.Id } | Select-Object -First 1
-    if ($salvo) {
+    if ($salvo -and -not $editava -and -not $salvo.Marca) { $ui.FiltroUpgrade.IsChecked = $false }   # senão a ficha nova ficaria escondida
+    if ($salvo -and $ui.Lista.Items.Contains($salvo)) {
         $ui.Lista.ScrollIntoView($salvo); $ui.Lista.UpdateLayout()   # a linha só existe depois de aparecer na tela
         $linha = $ui.Lista.ItemContainerGenerator.ContainerFromItem($salvo)
         if ($linha) { $janela.Resources['AcenderLinha'].Begin($linha) }

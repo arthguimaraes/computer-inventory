@@ -21,7 +21,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 - **Service PDF:** a second report for the shop only, which adds the technician, brand and model, serial number and clone number. It is saved as `Assistencia ...` in the same folder.
 - **Client spreadsheet:** the same information as the client PDF in an `.xlsx` file, saved in the `planilhas` folder. Excel is not needed to create it.
 - **One folder per client:** typing a new client name creates a folder for it inside `data`. The client menu switches between them, and the app opens on the last one used.
-- **Upgrade marks:** a blue exclamation mark in the list and in the PDFs points out less than 8 GB of RAM, a hard drive without an SSD, and Windows 10 or older.
+- **Upgrade marks:** a blue exclamation mark in the list and in the PDFs points out less than 8 GB of RAM, a hard drive without an SSD, and Windows 10 or older. A counter above the list filters it to show only those computers.
 - **Shared folder:** several computers can use the same network folder. Saves wait for each other, the list refreshes by itself, and the app warns when a record was changed on another computer while it was open.
 - **Safer data:** each client has a daily backup, kept for the last 30 days with changes. If the data file disappears, the app restores the latest backup and says so. "Apagar tudo" (delete all) renames the data file instead of erasing it. These backups live in the same folder, so copy the `data` folder somewhere else from time to time.
 
@@ -96,7 +96,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 - **PDF da assistência:** um segundo documento, só para a loja, com o técnico, marca e modelo, número de série e número do clone. Ele é salvo como `Assistencia ...` na mesma pasta.
 - **Planilha do cliente:** as mesmas informações do PDF do cliente em um arquivo `.xlsx`, salvo na pasta `planilhas`. Não precisa do Excel para gerar.
 - **Uma pasta por cliente:** escrever um cliente novo cria a pasta dele dentro de `data`. O menu Cliente troca de um para outro, e o programa abre no último usado.
-- **Marcas de upgrade:** um ponto de exclamação azul na lista e nos PDFs aponta menos de 8 GB de memória, HD sem SSD e Windows 10 ou mais antigo.
+- **Marcas de upgrade:** um ponto de exclamação azul na lista e nos PDFs aponta menos de 8 GB de memória, HD sem SSD e Windows 10 ou mais antigo. Um contador acima da lista mostra só esses computadores.
 - **Pasta compartilhada:** vários computadores podem usar a mesma pasta de rede. As gravações esperam umas pelas outras, a lista se atualiza sozinha, e o programa avisa quando uma ficha foi alterada em outro computador enquanto estava aberta.
 - **Dados mais seguros:** cada cliente tem um backup por dia, guardado pelos últimos 30 dias com mudança. Se o arquivo de dados sumir, o programa recupera o backup mais recente e avisa. "Apagar tudo" renomeia o arquivo em vez de excluí-lo. Esses backups ficam na mesma pasta, então copie a pasta `data` para outro lugar de vez em quando.
 
