@@ -442,6 +442,7 @@ function Valor($pc, $campo) { "$(V $pc.$campo)$(if (Precisa-Upgrade $campo $pc.$
 function Montar-Documento($dados, [switch]$Assistencia) {
     $titulo = 'Inventário de computadores'
     $campos = [ordered]@{}; foreach ($k in $Especificacoes.Keys) { $campos[$k] = $Especificacoes[$k] }
+    $campos.Lancamento = 'Lançamento'   # o nome inteiro quebra em duas linhas
     if (-not $Assistencia) { $campos.Remove('Tecnico') } else {
         $titulo = 'Inventário para uso interno da assistência'
         foreach ($k in $SoAssistencia.Keys) { $campos[$k] = $SoAssistencia[$k] }
@@ -458,7 +459,8 @@ function Montar-Documento($dados, [switch]$Assistencia) {
     $fichas = foreach ($s in $setores) {
         "<h2>$(& $nomeSetor $s.Name) <small>$(Plural $s.Count)</small></h2><div class=grade>"
         foreach ($p in $s.Group) {
-            $itens = foreach ($k in $campos.Keys) { "<div><dt>$($campos[$k])</dt><dd>$(Valor $p $k)</dd></div>" }
+            # Campo opcional em branco não sai para o cliente; para a assistência, sim, porque mostra o que falta levantar.
+            $itens = foreach ($k in $campos.Keys) { if (-not $Assistencia -and -not $Obrigatorios.Contains($k) -and [string]::IsNullOrWhiteSpace($p.$k)) { continue }; "<div><dt>$($campos[$k])</dt><dd>$(Valor $p $k)</dd></div>" }
             if (-not [string]::IsNullOrWhiteSpace($p.Observacoes)) { $itens = @($itens) + "<div class=obs><dt>Observações e Serviços realizados</dt><dd>$(Esc $p.Observacoes)</dd></div>" }
             "<section class=ficha><div class=topo><h3>$(V $p.Computador)</h3><span class=os>OS $(V $p.OS)</span></div><dl>$($itens -join '')</dl></section>"
         }
@@ -601,10 +603,30 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <DoubleAnimationUsingKeyFrames Storyboard.TargetName="Toast" Storyboard.TargetProperty="Opacity"><EasingDoubleKeyFrame KeyTime="0:0:0" Value="0"/><EasingDoubleKeyFrame KeyTime="0:0:0.2" Value="1"/><EasingDoubleKeyFrame KeyTime="0:0:3" Value="1"/><EasingDoubleKeyFrame KeyTime="0:0:3.4" Value="0"/></DoubleAnimationUsingKeyFrames>
       <DoubleAnimation Storyboard.TargetName="Toast" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" From="16" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
     </Storyboard>
+    <!-- Linha clicada na lista: o azul corre da esquerda para a direita, a barra cresce e o texto encosta no lugar -->
+    <Storyboard x:Key="AbrirLinha" FillBehavior="Stop">
+      <DoubleAnimation Storyboard.TargetName="fundo" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="0" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><CubicEase/></DoubleAnimation.EasingFunction></DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetName="barra" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><BackEase Amplitude="0.6"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetName="celulas" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-10" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><CubicEase/></DoubleAnimation.EasingFunction></DoubleAnimation>
+    </Storyboard>
     <Storyboard x:Key="AcenderLinha"><ColorAnimation Storyboard.TargetProperty="(Control.Background).(SolidColorBrush.Color)" From="#1F6AE0" To="#001F6AE0" Duration="0:0:1.6" FillBehavior="Stop"/></Storyboard>
 
-    <Style x:Key="Rotulo" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Suave}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,3"/></Style>
+    <Style x:Key="Rotulo" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Suave}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,3"/>
+      <Style.Triggers><DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=StackPanel}}" Value="True"><Setter Property="Foreground" Value="{StaticResource Foco}"/></DataTrigger></Style.Triggers>
+    </Style>
     <Style x:Key="Titulo" TargetType="TextBlock"><Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/><Setter Property="FontSize" Value="18"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+
+    <!-- Divisão da ficha: ícone (Tag), nome e uma linha fina até a borda -->
+    <Style x:Key="Secao" TargetType="ContentControl">
+      <Setter Property="Focusable" Value="False"/><Setter Property="Margin" Value="0,2,0,6"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContentControl">
+        <DockPanel>
+          <TextBlock Text="{TemplateBinding Tag}" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource Foco}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+          <TextBlock Text="{TemplateBinding Content}" FontFamily="Bahnschrift, Segoe UI" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0"/>
+          <Rectangle Height="1" Fill="#1CFFFFFF" VerticalAlignment="Center"/>
+        </DockPanel>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
 
     <!-- Botões: ao passar o mouse, um véu da cor do texto aparece por cima do fundo -->
     <Style TargetType="Button">
@@ -638,6 +660,9 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     <Style x:Key="Principal" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Azul}"/><Setter Property="BorderBrush" Value="{StaticResource Azul}"/><Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
     <!-- "Ler este computador" só fica desativado durante a leitura: cinza, com o arco girando -->
     <Style x:Key="Leitura" TargetType="Button" BasedOn="{StaticResource Principal}">
+      <Setter Property="ContentTemplate"><Setter.Value><DataTemplate>
+        <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="16" FontWeight="Normal" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="{Binding}" VerticalAlignment="Center"/></StackPanel>
+      </DataTemplate></Setter.Value></Setter>
       <Style.Triggers><Trigger Property="IsEnabled" Value="False">
         <Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="#4D545C"/><Setter Property="BorderBrush" Value="#4D545C"/>
         <Setter Property="AutomationProperties.Name" Value="Lendo computador..."/>
@@ -654,7 +679,35 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     </Style>
     <Style x:Key="Claro" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Texto}"/><Setter Property="BorderBrush" Value="{StaticResource Texto}"/><Setter Property="Foreground" Value="#1B1D20"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
     <Style x:Key="Perigo" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FF9A91"/><Setter Property="BorderBrush" Value="#FF9A91"/></Trigger></Style.Triggers>
+      <Setter Property="Foreground" Value="#FF9A91"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="#8A4A46"/>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#FF9A91"/></Trigger></Style.Triggers>
+    </Style>
+    <!-- Resumo de upgrades: clicado, a lista mostra só esses -->
+    <Style x:Key="Filtro" TargetType="ToggleButton">
+      <Setter Property="Foreground" Value="{StaticResource Foco}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Linha}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="ToolTip" Value="Mostrar só estes na lista"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="13" Padding="12,4">
+            <StackPanel Orientation="Horizontal">
+              <ContentPresenter VerticalAlignment="Center"/>
+              <TextBlock x:Name="fechar" Text="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="9" Margin="8,1,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="fechar" Property="Visibility" Value="Visible"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="Background" Value="{StaticResource Azul}"/><Setter Property="Foreground" Value="White"/><Setter Property="ToolTip" Value="Mostrar todos de novo"/></Trigger>
+      </Style.Triggers>
     </Style>
     <Style x:Key="Icone" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="14"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Padding" Value="7"/><Setter Property="Margin" Value="0"/></Style>
 
@@ -697,7 +750,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Setter Property="CaretBrush" Value="{StaticResource Texto}"/>
       <Setter Property="SelectionBrush" Value="{StaticResource Foco}"/>
       <Setter Property="Padding" Value="7,6"/>
-      <Setter Property="Margin" Value="0,0,0,9"/>
+      <Setter Property="Margin" Value="0,0,0,7"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="TextBox">
           <Grid>
@@ -732,7 +785,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Setter Property="StaysOpenOnEdit" Value="True"/>
       <Setter Property="MaxDropDownHeight" Value="280"/>
       <Setter Property="Foreground" Value="{StaticResource Texto}"/>
-      <Setter Property="Margin" Value="0,0,0,9"/>
+      <Setter Property="Margin" Value="0,0,0,7"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ComboBox">
           <Grid>
@@ -803,7 +856,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="DataGridColumnHeader">
           <Grid>
-            <Border Background="Transparent" BorderBrush="{StaticResource Suave}" BorderThickness="0,0,0,1" Padding="10,7">
+            <Border Background="Transparent" BorderBrush="#5B636C" BorderThickness="0,0,0,1" Padding="10,9">
               <StackPanel Orientation="Horizontal"><ContentPresenter/><Path x:Name="ordem" Visibility="Collapsed" Margin="6,0,0,0" VerticalAlignment="Center" Fill="{StaticResource Foco}" Data="M0,4 L3.5,0 L7,4 Z"/></StackPanel>
             </Border>
             <Thumb x:Name="PART_RightHeaderGripper" HorizontalAlignment="Right" Width="6" Cursor="SizeWE"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="Transparent"/></ControlTemplate></Thumb.Template></Thumb>
@@ -819,15 +872,43 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     <Style TargetType="DataGridRow">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#2E3237"/></Trigger>
-        <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#1D4480"/></Trigger>
-      </Style.Triggers>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="DataGridRow">
+          <Grid>
+            <Rectangle Height="1" Fill="#16FFFFFF" Margin="10,0" VerticalAlignment="Bottom"/>
+            <Border Background="{TemplateBinding Background}" CornerRadius="5"/>
+            <Border x:Name="fundo" CornerRadius="5" Visibility="Collapsed">
+              <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="#24529C" Offset="0"/><GradientStop Color="#223756" Offset="1"/></LinearGradientBrush></Border.Background>
+              <Border.RenderTransform><ScaleTransform/></Border.RenderTransform>
+            </Border>
+            <Border x:Name="barra" Width="3" CornerRadius="1.5" Margin="0,9" HorizontalAlignment="Left" Background="{StaticResource Foco}" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform/></Border.RenderTransform></Border>
+            <DataGridCellsPresenter x:Name="celulas" ItemsPanel="{TemplateBinding ItemsPanel}"><DataGridCellsPresenter.RenderTransform><TranslateTransform/></DataGridCellsPresenter.RenderTransform></DataGridCellsPresenter>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="fundo" Property="Visibility" Value="Visible"/><Setter TargetName="barra" Property="Visibility" Value="Visible"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#30353B"/></Trigger></Style.Triggers>
     </Style>
     <Style TargetType="DataGridCell">
       <Setter Property="Foreground" Value="{StaticResource Texto}"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell"><Border Background="Transparent" Padding="10,0"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="DataGridCell">
+          <Border Background="Transparent">
+            <Grid>
+              <Rectangle x:Name="divisa" Width="1" Fill="#1CFFFFFF" Margin="0,13" HorizontalAlignment="Left"/>
+              <ContentPresenter Margin="10,0" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers><DataTrigger Binding="{Binding Column.DisplayIndex, RelativeSource={RelativeSource Self}}" Value="0"><Setter TargetName="divisa" Property="Visibility" Value="Collapsed"/></DataTrigger></ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style x:Key="CelulaSuave" TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+      <Setter Property="Foreground" Value="{StaticResource Suave}"/>
+      <Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{StaticResource Texto}"/></Trigger></Style.Triggers>
     </Style>
     <Style x:Key="Celula" TargetType="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/></Style>
     <Style TargetType="ToolTip"><Setter Property="Background" Value="#2E3237"/><Setter Property="Foreground" Value="{StaticResource Texto}"/><Setter Property="BorderBrush" Value="#5B636C"/></Style>
@@ -869,70 +950,90 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Grid.ColumnDefinitions><ColumnDefinition Width="400"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <Border Background="{StaticResource Painel}" CornerRadius="6" Padding="18,16,10,16">
         <DockPanel>
-          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,14"/>
-          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
-            <Button x:Name="BtnSalvar" Style="{StaticResource Claro}" Content="Salvar computador"/>
-            <Button x:Name="BtnNovo" Content="Limpar ficha"/>
-          </StackPanel>
+          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,12"/>
+          <Border DockPanel.Dock="Bottom" BorderBrush="#1CFFFFFF" BorderThickness="0,1,0,0" Margin="0,10,8,0" Padding="0,12,0,0">
+            <DockPanel>
+              <Button x:Name="BtnNovo" DockPanel.Dock="Right" Content="Limpar ficha" Margin="0"/>
+              <Button x:Name="BtnSalvar" Style="{StaticResource Claro}" Content="Salvar computador"/>
+            </DockPanel>
+          </Border>
           <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
             <StackPanel Margin="0,0,8,0">
-              <TextBlock x:Name="Modo" Text="Nova ficha" Style="{StaticResource Titulo}" Margin="0,0,0,10"/>
+              <DockPanel Margin="0,0,0,8">
+                <Border Width="3" CornerRadius="1.5" Margin="0,1,9,1" Background="{StaticResource Foco}"/>
+                <TextBlock x:Name="Modo" Text="Nova ficha" Style="{StaticResource Titulo}" TextTrimming="CharacterEllipsis"/>
+              </DockPanel>
               <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="ORDEM DE SERVIÇO" Style="{StaticResource Rotulo}"/><TextBox x:Name="OS"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="COMPUTADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Computador"/></StackPanel>
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="SETOR" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Setor"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="TÉCNICO" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Tecnico"/></StackPanel>
               </UniformGrid>
-              <UniformGrid Columns="2" Margin="0,8,0,0">
+              <ContentControl Style="{StaticResource Secao}" Tag="&#xE950;" Content="Peças"/>
+              <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Processador"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="MEMÓRIA RAM" Style="{StaticResource Rotulo}"/><TextBox x:Name="Memoria"/></StackPanel>
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="LANÇAMENTO DO PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Lancamento"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="SOCKET DA PLACA-MÃE" Style="{StaticResource Rotulo}"/><TextBox x:Name="Socket"/></StackPanel>
               </UniformGrid>
-              <TextBlock Text="PLACA DE VÍDEO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Video"/>
-              <TextBlock Text="ARMAZENAMENTO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Armazenamento"/>
+              <StackPanel><TextBlock Text="PLACA DE VÍDEO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Video"/></StackPanel>
+              <StackPanel><TextBlock Text="ARMAZENAMENTO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Armazenamento"/></StackPanel>
               <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="FONTE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Fonte"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="GABINETE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Gabinete"/></StackPanel>
-                <StackPanel Margin="0,0,6,0"><TextBlock Text="VERSÃO DO WINDOWS" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Windows"/></StackPanel>
-                <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DO CLONE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Clones" ToolTip="Mais de um clone? Separe com vírgula."/></StackPanel>
               </UniformGrid>
+              <ContentControl Style="{StaticResource Secao}" Tag="&#xE946;" Content="Outras informações"/>
               <UniformGrid Columns="2">
-                <StackPanel Margin="0,0,6,0"><TextBlock Text="MARCA E MODELO (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Modelo"/></StackPanel>
-                <StackPanel Margin="6,0,0,0"><TextBlock Text="Nº DE SÉRIE (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Serie"/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="VERSÃO DO WINDOWS" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Windows"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="Nº DO CLONE"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Clones" ToolTip="Mais de um clone? Separe com vírgula."/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="MARCA E MODELO"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Modelo"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="Nº DE SÉRIE"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Serie"/></StackPanel>
               </UniformGrid>
-              <TextBlock Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/>
+              <StackPanel><TextBlock Style="{StaticResource Rotulo}"><Run Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/></StackPanel>
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
       </Border>
       <DockPanel Grid.Column="2">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar PDF do cliente" Margin="0"/>
-          <Button x:Name="BtnPDFAssistencia" DockPanel.Dock="Right" Content="Gerar PDF da assistência" ToolTip="Inclui marca e modelo, número de série e número do clone" Margin="12,0,8,0"/>
-          <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22" TextTrimming="CharacterEllipsis"/>
+          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar PDF do cliente" Margin="0" VerticalAlignment="Center"/>
+          <Button x:Name="BtnPDFAssistencia" DockPanel.Dock="Right" Content="Gerar PDF da assistência" ToolTip="Inclui marca e modelo, número de série e número do clone" Margin="12,0,8,0" VerticalAlignment="Center"/>
+          <WrapPanel VerticalAlignment="Center">
+            <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22" TextTrimming="CharacterEllipsis" Margin="0,0,14,0"/>
+            <ToggleButton x:Name="FiltroUpgrade" Style="{StaticResource Filtro}" Visibility="Collapsed"/>
+          </WrapPanel>
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" LastChildFill="False">
           <Button x:Name="BtnExcluir" Style="{StaticResource Perigo}" Content="Excluir selecionado"/>
           <Button x:Name="BtnExcel" DockPanel.Dock="Right" Content="Gerar Excel do cliente" FontSize="11" Padding="9,3" Margin="0" VerticalAlignment="Bottom"/>
         </DockPanel>
-        <Grid>
+        <Border Background="{StaticResource Painel}" CornerRadius="6" Padding="8,4,8,8"><Grid>
           <DataGrid x:Name="Lista" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column" CanUserResizeRows="False"
-                    GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#33383E" Background="Transparent" BorderThickness="0" MinRowHeight="36">
+                    GridLinesVisibility="None" Background="Transparent" BorderThickness="0" MinRowHeight="44">
             <DataGrid.Columns>
-              <DataGridTextColumn Header="OS" Binding="{Binding OS}" Width="72" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTemplateColumn Header="COMPUTADOR" SortMemberPath="Computador" Width="1.15*">
+              <DataGridTextColumn Header="OS" Binding="{Binding OS}" Width="62" FontFamily="Bahnschrift, Segoe UI" FontSize="14" CellStyle="{StaticResource CelulaSuave}" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTemplateColumn Header="COMPUTADOR" SortMemberPath="Computador" Width="1.15*" MinWidth="104">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
-                  <TextBlock Style="{StaticResource Celula}" FontWeight="SemiBold" ToolTip="{Binding Upgrade}"><Run Text="{Binding Computador, Mode=OneWay}"/><Run Text="{Binding Marca, Mode=OneWay}" Foreground="{StaticResource Foco}" FontWeight="Black"/></TextBlock>
+                  <DockPanel Background="Transparent">
+                    <DockPanel.Style><Style TargetType="DockPanel"><Setter Property="ToolTip" Value="{Binding Upgrade}"/><Style.Triggers><DataTrigger Binding="{Binding Upgrade}" Value="{x:Null}"><Setter Property="ToolTip" Value="{Binding Computador}"/></DataTrigger></Style.Triggers></Style></DockPanel.Style>
+                    <Grid Width="27" Margin="0,0,9,0">
+                      <TextBlock Text="{Binding Icone}" FontFamily="Segoe MDL2 Assets" FontSize="19" Opacity="0.75" VerticalAlignment="Center"/>
+                      <Border Width="14" Height="14" CornerRadius="7" Background="{StaticResource Azul}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,0,0">
+                        <Border.Style><Style TargetType="Border"><Style.Triggers><DataTrigger Binding="{Binding Upgrade}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Border.Style>
+                        <TextBlock Text="!" FontSize="10" FontWeight="Black" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                    </Grid>
+                    <TextBlock Text="{Binding Computador}" FontFamily="Bahnschrift, Segoe UI" FontSize="16" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTextColumn Header="SETOR" Binding="{Binding Setor}" Width="*" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="PROCESSADOR" Binding="{Binding Processador}" Width="1.6*" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="MEMÓRIA RAM" Binding="{Binding Memoria}" Width="1.1*" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="ARMAZENAMENTO" Binding="{Binding Armazenamento}" Width="1.9*">
+              <DataGridTextColumn Header="SETOR" Binding="{Binding Setor}" Width="1.05*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="PROCESSADOR" Binding="{Binding Processador}" Width="1.4*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="MEMÓRIA RAM" Binding="{Binding Memoria}" Width="1.02*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="ARMAZENAMENTO" Binding="{Binding Armazenamento}" Width="1.93*">
                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource Celula}"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,5"/></Style></DataGridTextColumn.ElementStyle>
               </DataGridTextColumn>
-              <DataGridTextColumn Header="TÉCNICO" Binding="{Binding Tecnico}" Width="*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="TÉCNICO" Binding="{Binding Tecnico}" Width="0.88*" CellStyle="{StaticResource CelulaSuave}" ElementStyle="{StaticResource Celula}"/>
               <DataGridTemplateColumn Width="52" CanUserResize="False">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
                   <Button Style="{StaticResource Icone}" Content="&#xE70F;" ToolTip="Editar" AutomationProperties.Name="{Binding Computador, StringFormat=Editar {0}}"/>
@@ -946,7 +1047,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
             <TextBlock Text="Nenhum computador salvo ainda" Style="{StaticResource Titulo}" HorizontalAlignment="Center" Margin="0,16,0,8"/>
             <TextBlock Text="Clique em &quot;Ler este computador&quot; para preencher a ficha com as peças deste PC. Depois complete o que faltar e salve." TextWrapping="Wrap" TextAlignment="Center" LineHeight="20" Foreground="{StaticResource Suave}"/>
           </StackPanel>
-        </Grid>
+        </Grid></Border>
       </DockPanel>
       <Border x:Name="Toast" Grid.ColumnSpan="3" HorizontalAlignment="Right" VerticalAlignment="Bottom" IsHitTestVisible="False" Opacity="0" MaxWidth="420" Margin="0,0,0,40"
               Background="#33383E" BorderBrush="{StaticResource Foco}" BorderThickness="1" CornerRadius="6" Padding="14,12,20,12">
@@ -993,7 +1094,7 @@ $janela = Abrir-Xaml $xaml
 $janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
-foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
+foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','FiltroUpgrade','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
                'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
@@ -1034,6 +1135,8 @@ function Mostrar-Ocupado($texto) {
 
 $Linhas = New-Object 'Collections.ObjectModel.ObservableCollection[object]'   # a mesma coleção sempre, para não perder a ordenação escolhida
 $ui.Lista.ItemsSource = $Linhas
+$ui.FiltroUpgrade.Add_Checked({ $ui.Lista.Items.Filter = [Predicate[object]]{ [bool]$args[0].Upgrade } })
+$ui.FiltroUpgrade.Add_Unchecked({ $ui.Lista.Items.Filter = $null })
 function Marca-Arquivo { "$ArquivoDados|$([IO.File]::GetLastWriteTimeUtc($ArquivoDados).Ticks)" }
 
 function Atualizar-Lista {
@@ -1042,11 +1145,15 @@ function Atualizar-Lista {
     try {
         $novas = foreach ($p in (Ordenar-Computadores $dados.Computadores)) {
             $trocar = @('Memoria','Armazenamento','Windows' | Where-Object { Precisa-Upgrade $_ $p.$_ } | ForEach-Object { "$($Especificacoes[$_]): $($p.$_)" })
-            [pscustomobject]@{ Marca = $(if ($trocar) { '  !' }); Upgrade = $(if ($trocar) { "Upgrade recomendado`n$($trocar -join "`n")" }); Id = $p.Id; OS = $p.OS; Computador = $p.Computador; Setor = $p.Setor; Processador = $p.Processador; Memoria = $p.Memoria; Armazenamento = $p.Armazenamento; Tecnico = $p.Tecnico }
+            [pscustomobject]@{ Icone = [string][char]$(if ($p.Gabinete -match 'notebook') { 0xE7F8 } else { 0xE7F4 }); Upgrade = $(if ($trocar) { "Upgrade recomendado`n$($trocar -join "`n")" } else { $null }); Id = $p.Id; OS = $p.OS; Computador = $p.Computador; Setor = $p.Setor; Processador = $p.Processador; Memoria = $p.Memoria; Armazenamento = $p.Armazenamento; Tecnico = $p.Tecnico }
         }
         $Linhas.Clear(); foreach ($l in $novas) { $Linhas.Add($l) }
         if ($script:IdEditando) { $ui.Lista.SelectedItem = $Linhas | Where-Object { $_.Id -eq $script:IdEditando } | Select-Object -First 1 }
         $ui.Total.Text = "$(Plural $dados.Computadores.Count) no inventário"
+        $n = @($novas | Where-Object { $_.Upgrade }).Count
+        $ui.FiltroUpgrade.Content = "$n para upgrade"
+        $ui.FiltroUpgrade.Visibility = if ($n) { 'Visible' } else { 'Collapsed' }
+        if (-not $n) { $ui.FiltroUpgrade.IsChecked = $false }
         $sugestoes = @{ Setor = @(); Tecnico = $Tecnicos; Fonte = @('ATX 200W','ATX 350W','ATX 500W'); Gabinete = @('Básico','Notebook')
                          Windows = @('Windows 11 Pro','Windows 11 Home','Windows 10 Pro','Windows 10 Home') }
         foreach ($c in $sugestoes.Keys) {
@@ -1100,6 +1207,7 @@ function Trocar-Cliente {
         } catch { Usar-Cliente $anterior; $ui.Cliente.Text = $anterior; throw }
         $vigia.Arquivo = $ArquivoDados
         if ($script:IdEditando) { Limpar-Ficha }
+        $ui.FiltroUpgrade.IsChecked = $false
         $ui.Cliente.ItemsSource = @(@($ui.Cliente.ItemsSource) + $Cliente | Sort-Object -Unique)
         $ui.Cliente.Text = $Cliente
         Atualizar-Lista
@@ -1256,7 +1364,8 @@ $ui.BtnSalvar.Add_Click({ Tentar {
     $ui.ToastTexto.Text = "$($ficha.Computador) salvo"
     $janela.Resources['MostrarToast'].Begin($janela)
     $salvo = $ui.Lista.ItemsSource | Where-Object { $_.Id -eq $ficha.Id } | Select-Object -First 1
-    if ($salvo) {
+    if ($salvo -and -not $editava -and -not $salvo.Upgrade) { $ui.FiltroUpgrade.IsChecked = $false }   # senão a ficha nova ficaria escondida
+    if ($salvo -and $ui.Lista.Items.Contains($salvo)) {
         $ui.Lista.ScrollIntoView($salvo); $ui.Lista.UpdateLayout()   # a linha só existe depois de aparecer na tela
         $linha = $ui.Lista.ItemContainerGenerator.ContainerFromItem($salvo)
         if ($linha) { $janela.Resources['AcenderLinha'].Begin($linha) }
@@ -1278,6 +1387,8 @@ function Editar-Ficha($id) {
 $ui.Lista.Add_SelectionChanged({ Tentar {
     if ($script:Atualizando -or -not $ui.Lista.SelectedItem) { return }
     Editar-Ficha $ui.Lista.SelectedItem.Id
+    $linha = $ui.Lista.ItemContainerGenerator.ContainerFromItem($ui.Lista.SelectedItem)
+    if ($linha) { $janela.Resources['AbrirLinha'].Begin($linha, $linha.Template) }
 } })
 
 # Lápis de cada linha. O título das colunas também gera Click, por isso a conferência do tipo.
