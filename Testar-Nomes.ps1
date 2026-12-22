@@ -1,4 +1,5 @@
-﻿# Confere os nomes de hardware digitados à mão. Para testar outro caso, acrescente uma linha: campo | digitado | esperado
+﻿# Confere os nomes de hardware digitados à mão e a busca de lançamento e socket.
+# Para testar outro nome, acrescente uma linha: campo | digitado | esperado
 . "$PSScriptRoot\Inventario.ps1" -SemJanela
 $casos = @'
 Processador | i5 7400 | Intel Core i5-7400
@@ -29,6 +30,8 @@ Processador | ryzen5 5600 | AMD Ryzen 5 5600
 Processador | ryzen 7 5700x3d | AMD Ryzen 7 5700X3D
 Processador | ryzen 5 pro 4650u | AMD Ryzen 5 PRO 4650U
 Processador | AMD Ryzen 5 3500X 6-Core Processor | AMD Ryzen 5 3500X
+Processador | AMD A8-7600 Radeon R7, 10 Compute Cores 4C+6G | AMD A8-7600
+Processador | AMD A8-5500 APU with Radeon(tm) HD Graphics | AMD A8-5500
 Processador | athlon 3000g | AMD Athlon 3000G
 Processador | phenom ii x4 955 | AMD Phenom II X4 955
 Processador | fx 6300 | AMD FX-6300
@@ -107,6 +110,9 @@ Fonte | atx 500w | ATX 500W
 Fonte | 500 watts | 500W
 Fonte | carregador externo | Carregador externo
 Gabinete | básico | Básico
+Windows | win11 pro | Windows 11 Pro
+Windows | windows 10 home | Windows 10 Home
+Windows | Windows 11 Home Single Language | Windows 11 Home Single Language
 Setor | civil | civil
 '@ -split '\r?\n'
 
@@ -117,5 +123,35 @@ foreach ($caso in $casos) {
     $outra = Padronizar $campo $saiu   # passar duas vezes não pode mudar o resultado
     if ($saiu -cne $esperado -or $outra -cne $saiu) { $erros++; "ERRO $campo | $digitado | saiu: $saiu | esperado: $esperado | segunda vez: $outra" }
 }
-"$($casos.Count) casos, $erros erros"
+
+# Lançamento e socket (processadores.csv): digitado ou nome dado pelo Windows | lançamento | socket
+$consultas = @'
+i5 7400 | 1º trimestre de 2017 | LGA1151
+Intel(R) Core(TM) i5-7400 CPU @ 3.00GHz | 1º trimestre de 2017 | LGA1151
+12th Gen Intel(R) Core(TM) i5-12400 | 1º trimestre de 2022 | LGA1700
+Intel(R) Core(TM) i3-3220 CPU @ 3.30GHz | 3º trimestre de 2012 | LGA1155
+Intel(R) Core(TM)2 Duo CPU     E8400  @ 3.00GHz | 1º trimestre de 2008 | LGA775
+core 2 quad q6600 | 1º trimestre de 2007 | LGA775
+Pentium(R) Dual-Core  CPU      E5700  @ 3.00GHz | 3º trimestre de 2010 | LGA775
+pentium g5400 | 2º trimestre de 2018 | LGA1151
+Intel(R) Celeron(R) N4020 CPU @ 1.10GHz | 4º trimestre de 2019 | BGA1090 (soldado)
+Intel(R) Core(TM) i5 CPU       M 520  @ 2.40GHz | 1º trimestre de 2010 |
+Intel(R) Xeon(R) CPU E5-2670 v3 @ 2.30GHz | 3º trimestre de 2014 | LGA2011-3
+Intel(R) N100 | 1º trimestre de 2023 | BGA1264 (soldado)
+AMD Ryzen 5 3500X 6-Core Processor | 4º trimestre de 2019 | AM4
+AMD Ryzen 5 PRO 4650G with Radeon Graphics | 3º trimestre de 2020 | AM4
+ryzen 5 7600 | 1º trimestre de 2023 | AM5
+AMD FX(tm)-6300 Six-Core Processor | 4º trimestre de 2012 | AM3+
+AMD Athlon(tm) X4 860K Quad Core Processor | 3º trimestre de 2014 | FM2+
+AMD A8-7600 Radeon R7, 10 Compute Cores 4C+6G | 3º trimestre de 2014 | FM2+
+i5 | |
+i5 7401 | |
+via c7 | |
+'@ -split '\r?\n'
+foreach ($caso in $consultas) {
+    $digitado, $lancamento, $socket = $caso -split '\s*\|\s*'
+    $achado = Buscar-Processador $digitado
+    if ([string]$achado.Lancamento -cne $lancamento -or [string]$achado.Socket -cne $socket) { $erros++; "ERRO $digitado | saiu: $($achado.Lancamento), $($achado.Socket) | esperado: $lancamento, $socket" }
+}
+"$($casos.Count + $consultas.Count) casos, $erros erros"
 if ($erros) { exit 1 }
