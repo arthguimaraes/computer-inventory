@@ -1,0 +1,963 @@
+﻿# Inventário de computadores - lê o hardware do PC, guarda as fichas e gera o PDF para o cliente.
+# Requer Windows 10 ou 11 (PowerShell 5.1). Os dados ficam em dados.json, na mesma pasta deste arquivo.
+param([switch]$SemJanela)
+
+$ErrorActionPreference = 'Stop'
+$Pasta        = $PSScriptRoot
+$ArquivoDados = Join-Path $Pasta 'dados.json'
+$ArquivoLogo  = Join-Path $Pasta 'logo.png'   # logo branca com fundo transparente; sem o arquivo, sai só o nome da loja
+
+# Listas dos menus: para incluir um nome, acrescente entre aspas simples, separado por vírgula.
+$Clientes = @('CLIENTE EXEMPLO')   # o primeiro é o padrão quando o cliente fica em branco
+$Tecnicos = @('Técnico 1','Técnico 2','Técnico 3')
+$Empresa  = 'TECNOCHECK INFORMÁTICA'
+
+# Campos da ficha: nome interno -> texto mostrado no documento
+$Especificacoes = [ordered]@{
+    Processador   = 'Processador'
+    Memoria       = 'Memória RAM'
+    Video         = 'Placa de vídeo'
+    Armazenamento = 'Armazenamento'
+    Fonte         = 'Fonte'
+    Gabinete      = 'Gabinete'
+    Tecnico       = 'Técnico'
+}
+$Obrigatorios = [ordered]@{ OS = 'Ordem de serviço'; Computador = 'Computador'; Setor = 'Setor' }
+foreach ($k in $Especificacoes.Keys) { $Obrigatorios[$k] = $Especificacoes[$k] }
+
+# ---------------------------------------------------------------- dados
+
+function Ler-Dados {
+    if (-not (Test-Path -LiteralPath $ArquivoDados)) {
+        return [pscustomobject]@{ Cliente = $Clientes[0]; Computadores = @() }
+    }
+    $texto = [IO.File]::ReadAllText($ArquivoDados, [Text.Encoding]::UTF8)
+    $d = $texto | ConvertFrom-Json
+    if ($null -eq $d) { throw "O arquivo dados.json está vazio ou danificado. Existe uma cópia anterior em dados.json.bak." }
+    [pscustomobject]@{
+        Cliente      = if ([string]::IsNullOrWhiteSpace($d.Cliente)) { $Clientes[0] } else { [string]$d.Cliente }
+        Computadores = @($d.Computadores | Where-Object { $_ })
+    }
+}
+
+function Gravar-Dados($dados) {
+    $json = [pscustomobject]@{
+        Cliente = $dados.Cliente; Computadores = @($dados.Computadores)
+    } | ConvertTo-Json -Depth 5
+    # Grava num temporário antes, para não perder tudo se o pendrive for removido no meio.
+    $tmp = "$ArquivoDados.tmp"
+    [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding $true))
+    if (Test-Path -LiteralPath $ArquivoDados) { Copy-Item -LiteralPath $ArquivoDados -Destination "$ArquivoDados.bak" -Force }
+    Move-Item -LiteralPath $tmp -Destination $ArquivoDados -Force
+}
+
+function Apagar-Dados {
+    # Renomeia em vez de excluir: um clique errado não pode custar o inventário do cliente.
+    if (Test-Path -LiteralPath $ArquivoDados) {
+        Move-Item -LiteralPath $ArquivoDados -Destination (Join-Path $Pasta "dados_apagados_$(Get-Date -Format 'yyyy-MM-dd_HHmmss').json")
+    }
+}
+
+# PC2 vem antes de PC10
+function Chave-Ordem([string]$s) { [regex]::Replace($s.ToUpper(), '\d+', { param($m) $m.Value.PadLeft(8, '0') }) }
+
+function Ordenar-Computadores($lista) {
+    @($lista | Sort-Object @{ e = { Chave-Ordem $_.Setor } }, @{ e = { Chave-Ordem $_.Computador } })
+}
+
+function Listar-Faltando($pc) {
+    @($Obrigatorios.Keys | Where-Object { [string]::IsNullOrWhiteSpace($pc.$_) } | ForEach-Object { $Obrigatorios[$_] })
+}
+
+# ---------------------------------------------------------------- leitura do hardware
+
+function Limpar-Nome([string]$nome) {
+    $n = $nome -replace '\((R|TM|C)\)', '' -replace '[®™]', ' '
+    $n = $n -replace '^\s*\d+th Gen\s+', '' -replace '\s*@.*$', '' -replace '\bCPU\b', ''
+    $n = $n -replace '\s+with\s+Radeon.*$', '' -replace '\s+\S+-Core Processor.*$', '' -replace '\bProcessor\b', ''
+    ($n -replace '\s+', ' ').Trim()
+}
+
+function Formatar-Capacidade([double]$bytes) {
+    $gb = $bytes / 1e9
+    $comerciais = 32,64,120,128,160,240,250,256,320,480,500,512,640,750,960,1000,1024,2000,2048,3000,4000,6000,8000
+    $c = $comerciais | Sort-Object { [math]::Abs($_ - $gb) } | Select-Object -First 1
+    if ([math]::Abs($c - $gb) / $gb -gt 0.03) { $c = [math]::Round($gb) }
+    if ($c -ge 1000) { '{0}TB' -f [math]::Floor($c / 1000) } else { "${c}GB" }
+}
+
+function Descrever-Memoria($modulos) {
+    $validos = @($modulos | Where-Object { $_.Capacity -ge 256MB })
+    if (-not $validos) { return '' }
+    $total = [math]::Round(($validos | Measure-Object Capacity -Sum).Sum / 1GB, 1)
+    $tipos = @{ 20='DDR'; 21='DDR2'; 24='DDR3'; 26='DDR4'; 27='LPDDR'; 28='LPDDR2'; 29='LPDDR3'; 30='LPDDR4'; 34='DDR5'; 35='LPDDR5' }
+    $tipo = $tipos[[int]$validos[0].SMBIOSMemoryType]
+    if (-not $tipo) { $tipo = $tipos[[int]$validos[0].MemoryType] }
+    "${total}GB $tipo".Trim()
+}
+
+function Descrever-Discos($discos) {
+    $itens = foreach ($d in $discos) {
+        $bus = [string]$d.BusType
+        if ($bus -in 'USB','SD','iSCSI','File Backed Virtual' -or $d.Size -le 0) { continue }
+        $tipo = if ($bus -eq 'NVMe') { 'SSD NVMe' } elseif ($bus -eq 'MMC') { 'eMMC' }
+                elseif ([string]$d.MediaType -in 'SSD','HDD') { [string]$d.MediaType } else { 'Disco' }
+        "$tipo $(Formatar-Capacidade $d.Size)"
+    }
+    @($itens | Sort-Object { $_ -notlike 'SSD*' }) -join ' + '
+}
+
+function Descrever-Video($nomes) {
+    $reais = @($nomes | Where-Object { $_ -and $_ -notmatch 'Microsoft|Remote|Virtual|Mirror|AnyDesk|DisplayLink|Parsec' })
+    @($reais | ForEach-Object { Limpar-Nome $_ } | Select-Object -Unique) -join ' + '
+}
+
+function Ler-Hardware {
+    $r = @{}
+    # 'NV Hostname' já traz o nome novo mesmo se o PC foi renomeado e ainda não reiniciou.
+    try { $r.Computador = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -ErrorAction Stop).'NV Hostname' } catch { }
+    # Cada leitura é independente: se uma falhar, as outras continuam e o campo fica para preencher à mão.
+    try { $r.Processador = Limpar-Nome (@(Get-CimInstance Win32_Processor -ErrorAction Stop)[0].Name) } catch { }
+    try { $r.Memoria = Descrever-Memoria (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop) } catch { }
+    try { $r.Video = Descrever-Video @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name }) } catch { }
+    try { $r.Armazenamento = Descrever-Discos @(Get-PhysicalDisk -ErrorAction Stop) } catch { }
+    try {
+        $chassi = @(Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop | ForEach-Object { $_.ChassisTypes })
+        if ($chassi | Where-Object { $_ -in 8,9,10,14,31,32 }) { $r.Gabinete = 'Notebook'; $r.Fonte = 'Carregador externo' }
+    } catch { }
+    $r
+}
+
+# ---------------------------------------------------------------- texto digitado à mão
+# "i5 7400" vira "Intel Core i5-7400". Só completa o que é inequívoco; o que não reconhece fica como foi digitado.
+
+# a400 -> A400, kingston -> Kingston; palavras já escritas com maiúsculas e minúsculas ficam como estão.
+function Ajustar-Palavras([string]$s) {
+    @($s -split '\s+' | Where-Object { $_ } | ForEach-Object {
+        if ($_ -match '^v\d$') { $_.ToLower() }
+        elseif ($_ -match '\d' -or $_ -in 'pro','ii','iii','ai','hx','gt','gs','wd','sata') { $_.ToUpper() }
+        elseif ($_ -ceq $_.ToLower() -or ($_ -ceq $_.ToUpper() -and $_.Length -gt 3)) { $_.Substring(0, 1).ToUpper() + $_.Substring(1).ToLower() }
+        else { $_ }
+    }) -join ' '
+}
+
+function Padronizar-Processador([string]$texto) {
+    $n = ((Limpar-Nome $texto) -replace '\s*\b\d+([.,]\d+)?\s*[GM]Hz\b', '').Trim()
+    switch -Regex ($n -replace '^(intel|amd)\s+', '') {
+        '^(?:core\s*)?(i[3579])[\s-]*(n?\d{3,5})\s*([a-z]{0,2}\d?)$' { return "Intel Core $($Matches[1].ToLower())-$(($Matches[2] + $Matches[3]).ToUpper())" }
+        '^(?:core\s*)?(i[3579])\b[\s-]*(.*)$'                        { return "Intel Core $($Matches[1].ToLower()) $(Ajustar-Palavras $Matches[2])".Trim() }
+        '^(?:core\s*)?ultra\s*([3579])[\s-]*(\d{3}[a-z]{0,2})$'      { return "Intel Core Ultra $($Matches[1]) $($Matches[2].ToUpper())" }
+        '^core\s*([3579])[\s-]+(\d{3}[a-z]{0,2})$'                   { return "Intel Core $($Matches[1]) $($Matches[2].ToUpper())" }
+        '^c(?:ore\s*)?2\s*(d|q)(?:uo|uad)?\b[\s-]*(.*)$'             { return "Intel Core 2 $(if ($Matches[1] -eq 'd') { 'Duo' } else { 'Quad' }) $(Ajustar-Palavras $Matches[2])".Trim() }
+        '^xeon\s*(e[357])[\s-]*(\d{4}l?)\s*(v\d)?$'                  { return "Intel Xeon $($Matches[1].ToUpper())-$($Matches[2].ToUpper()) $("$($Matches[3])".ToLower())".Trim() }
+        '^(xeon|celeron|pentium|atom)\b.*$'                          { return "Intel $(Ajustar-Palavras $Matches[0])" }
+        '^n\d{2,3}$'                                                 { return "Intel $($Matches[0].ToUpper())" }
+        '^(?:ryzen\s*|r)([3579])[\s-]*(pro\s+)?(\d{3,4})\s*([a-z][a-z0-9]{0,2})?$' { return "AMD Ryzen $($Matches[1]) $(if ($Matches[2]) { 'PRO ' })$($Matches[3])$("$($Matches[4])".ToUpper())" }
+        '^fx[\s-]*(\d{4}[a-z]?)$'                                    { return "AMD FX-$($Matches[1].ToUpper())" }
+        '^(a(?:4|6|8|9|10|12))[\s-]*(\d{4}[a-z]{0,2})$'              { return "AMD $($Matches[1].ToUpper())-$($Matches[2].ToUpper())" }
+        '^(ryzen|athlon|phenom|sempron|epyc)\b.*$'                   { return "AMD $(Ajustar-Palavras $Matches[0])" }
+    }
+    $n -replace '^intel\b', 'Intel' -replace '^amd\b', 'AMD'
+}
+
+function Padronizar-Memoria([string]$texto) {
+    $n = $texto -replace '\b(?:mem[óo]ria|ram|de)\b', '' -replace '(\d)\s*(?:gigas?|gb|g)(?=\b|(?:lp)?ddr)', '$1GB' -replace '(\d)\s*mb\b', '$1MB' -replace '(\d)\s*mhz\b', '$1MHz' -replace '(\d)\s*x\s*(?=\d)', '$1x'
+    $n = [regex]::Replace($n, '(?i)(lp)?ddr[\s-]*(\d)(?:\s*(l|x)\b)?', { param($m) " $($m.Value -replace '[\s-]', '') ".ToUpper() })
+    $n = ($n -replace '\s+', ' ').Trim() -replace '^((?:\d+x)?\d{1,3})(?= (?:LP)?DDR|$)', '$1GB'
+    $n -replace '^((?:LP)?DDR\d[LX]?) ((?:\d+x)?\d+)(?:GB)?$', '$2GB $1'
+}
+
+function Padronizar-Armazenamento([string]$texto) {
+    $itens = foreach ($parte in ($texto -split '\s*(?:\+|;|/|&|,(?!\d)|\be\b)\s*')) {
+        # "ssd 240gb hd 1tb" e "240gb ssd 1tb hd": dois discos escritos sem separador
+        $entre = if ($parte -match '^\s*\d+\s*[gt]b?\b') { '(?<=\b(?:ssd|hdd?|nvme))\s+(?=\d+\s*[gt]b?\b)' } else { '(?<=(?<![\w.,])(?:\d+(?:[.,]\d+)?\s?[gt]b?|\d{2,4}))\s+(?=(?:\d\s*x?\s*)?(?:ssd|hdd?|nvme)\b)' }
+        $parte -split $entre
+    }
+    @($itens | Where-Object { "$_".Trim() } | ForEach-Object {
+        $n = ($_ -replace '\s+', ' ').Trim()
+        $qtd = ''
+        if ($n -match '^(\d)\s*(?:x\s*(?=\d)|x?\s*(?=ssd|hdd?\b|nvme))') { $qtd = if ($Matches[1] -ne '1') { "$($Matches[1])x " }; $n = $n.Substring($Matches[0].Length) }
+        $cap = ''; $resto = $n
+        if ($n -match '\b(\d+(?:[.,]\d+)?)\s*(t|g)(?:b|iga|era)?s?\b') { $cap = "$($Matches[1])$($Matches[2].ToUpper())B"; $resto = $n.Replace($Matches[0], ' ') }
+        elseif ($n -match '\b(32|64|120|128|160|240|250|256|320|480|500|512|640|750|960|1000)\b') { $cap = "$($Matches[1])GB"; $resto = $n.Replace($Matches[0], ' ') }
+        if ($resto -match '\d\s*[gt]b\b') { "$qtd$n" }   # duas capacidades no mesmo disco: não dá para adivinhar
+        else {
+            $tipo = if ($n -match 'nvme') { 'SSD NVMe' } elseif ($n -match '\b(?:ssd|m\.?2)\b') { 'SSD' } elseif ($n -match '\bhdd?\b') { 'HDD' } elseif ($n -match 'emmc') { 'eMMC' }
+            if ($n -match '\bm\.?2\b') { $tipo += ' M.2' }
+            $resto = Ajustar-Palavras ($resto -replace '\bm\.?2\b', '' -replace '\b(?:ssd|hdd?|nvme|emmc|de)\b', '')
+            "$qtd$tipo $resto $cap" -replace '\s+', ' ' -replace '^ | $', ''
+        }
+    }) -join ' + '
+}
+
+function Padronizar-Video([string]$texto) {
+    @($texto -split '\s*\+\s*' | Where-Object { $_.Trim() } | ForEach-Object {
+        $n = Limpar-Nome $_
+        $mem = ''
+        if ($n -match '\s+(\d{1,2})\s*gb?$') { $mem = " $($Matches[1])GB"; $n = $n.Substring(0, $n.Length - $Matches[0].Length) }
+        $nome = switch -Regex ($n -replace '^(?:nvidia|amd|ati|intel)\s+', '' -replace '^(?:geforce|radeon)\s+', '') {
+            '^(gtx?|gts|rtx)[\s-]*(\d{3,4})\s*(ti)?\s*(super)?$' { "NVIDIA GeForce $($Matches[1].ToUpper()) $($Matches[2])$(if ($Matches[3]) { ' Ti' })$(if ($Matches[4]) { ' SUPER' })"; break }
+            '^mx\s*(\d{3})$'                    { "NVIDIA GeForce MX$($Matches[1])"; break }
+            '^g?\s*210$'                        { 'NVIDIA GeForce 210'; break }
+            '^quadro\s+(.+)$'                   { "NVIDIA Quadro $(Ajustar-Palavras $Matches[1])"; break }
+            '^(rx|r[579])[\s-]*(\d{3,4})\s*(xtx|xt|gre|x)?$' { "AMD Radeon $($Matches[1]) $($Matches[2]) $($Matches[3])".Trim().ToUpper() -replace 'RADEON', 'Radeon'; break }
+            '^vega\s*(\d{1,2})$'                { "AMD Radeon Vega $($Matches[1])"; break }
+            '^(u?hd)\s*(?:graphics\s*)?(\d{3})$' { "Intel $($Matches[1].ToUpper()) Graphics $($Matches[2])"; break }
+            '^hd\s*(?:graphics\s*)?(\d{4})$' {
+                # "HD 4600" é Intel e "HD 5450" é Radeon; 3000 e 4200 existem nas duas marcas e só saem completas se a marca foi escrita
+                $modelo = $Matches[1]
+                if ($n -match '^intel' -or ($n -notmatch 'radeon|^amd|^ati' -and $modelo -in '2000','2500','4000','4400','4600','5000','5300','5500','6000')) { "Intel HD Graphics $modelo" }
+                elseif ($n -match 'radeon|^amd|^ati' -or $modelo -notin '3000','4200') { "AMD Radeon HD $modelo" }
+                else { "HD $modelo" }
+                break
+            }
+            '^iris\s*(xe|plus|pro)?(?:\s*graphics)?$' { "Intel Iris $(Ajustar-Palavras "$($Matches[1])".ToLower()) Graphics" -replace '\s+', ' '; break }
+            '^arc\s*([ab]\d{3})$'               { "Intel Arc $($Matches[1].ToUpper())"; break }
+        }
+        if (-not $nome) {
+            $nome = if ($n -ceq $n.ToLower()) { Ajustar-Palavras $n } else { $n }
+            $nome = $nome -replace '\bgeforce\b', 'GeForce' -replace '\bnvidia\b', 'NVIDIA' -replace '\bamd\b', 'AMD'
+        }
+        "$nome$mem"
+    }) -join ' + '
+}
+
+function Padronizar([string]$campo, [string]$texto) {
+    $t = $texto.Trim()
+    if (-not $t) { return '' }
+    switch ($campo) {
+        'Processador'   { Padronizar-Processador $t }
+        'Memoria'       { Padronizar-Memoria $t }
+        'Video'         { Padronizar-Video $t }
+        'Armazenamento' { Padronizar-Armazenamento $t }
+        'Fonte'         { ($t.Substring(0, 1).ToUpper() + $t.Substring(1)) -replace '\b(\d{3,4})\s*(?:w(?:atts?)?)?\b', '$1W' -replace '\batx\b', 'ATX' -replace '\bsfx\b', 'SFX' -replace '\btfx\b', 'TFX' }
+        'Gabinete'      { $t.Substring(0, 1).ToUpper() + $t.Substring(1) }
+        default         { $t }
+    }
+}
+
+# ---------------------------------------------------------------- documento
+
+function Esc($s) { [Net.WebUtility]::HtmlEncode([string]$s) }
+function V($s) { if ([string]::IsNullOrWhiteSpace($s)) { '<span class="vazio">Não informado</span>' } else { Esc $s } }
+function Plural($n) { if ($n -eq 1) { '1 computador' } else { "$n computadores" } }
+
+$Estilo = @'
+@page { size: A4; margin: 15mm 0 17mm;
+  @bottom-left { content: "Inventário de computadores"; padding-left: 16mm; font: 8pt "Segoe UI", sans-serif; color: #6b727a; }
+  @bottom-right { content: counter(page) " de " counter(pages); padding-right: 16mm; font: 8pt "Segoe UI", sans-serif; color: #6b727a; } }
+@page :first { margin-top: 0; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { margin: 0; font: 10pt/1.45 "Segoe UI", "Open Sans", sans-serif; color: #16181b; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1, h2, h3 { font-family: Bahnschrift, "Segoe UI", sans-serif; font-weight: 600; }
+header { background: #000; color: #fff; padding: 13mm 16mm 9mm; border-bottom: 1.4mm solid #1f6ae0; }
+header img { display: block; width: 58mm; margin-bottom: 12mm; }
+header p { font-size: 12pt; color: #b4bac1; }
+header h1 { font-size: 27pt; line-height: 1.12; margin-top: 1mm; text-wrap: balance; }
+.dados { display: flex; gap: 14mm; margin-top: 7mm; }
+.dados dt { font-size: 8.5pt; color: #b4bac1; } .dados dd { font-size: 11pt; font-weight: 600; }
+main { padding: 0 16mm; }
+h2 { font-size: 15pt; margin: 10mm 0 3mm; break-after: avoid; }
+h2 small { font: 10pt "Segoe UI", sans-serif; color: #6b727a; margin-left: 2mm; }
+table { width: 100%; border-collapse: collapse; font-size: 9pt; }
+thead { display: table-header-group; } tr { break-inside: avoid; }
+th { text-align: left; font-weight: 600; border-bottom: 1.2pt solid #000; padding: 1.6mm 2mm; }
+td { border-bottom: .5pt solid #d9dce0; padding: 1.9mm 2mm; vertical-align: top; }
+th:first-child, td:first-child { padding-left: 0; }
+.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.setores { width: 120mm; } .setores td { vertical-align: middle; } .setores .num { text-align: right; width: 22mm; }
+.barra { width: 58mm; } .barra i { display: block; height: 2.2mm; background: #1f6ae0; }
+.setores tfoot td { font-weight: 600; border-bottom: 0; }
+.fichas { break-before: page; } .fichas > h2:first-child { margin-top: 0; }
+.grade { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm 6mm; margin-bottom: 8mm; }
+.ficha { border: .75pt solid #000; border-radius: 1.4mm; overflow: hidden; break-inside: avoid; }
+.ficha .topo { display: flex; justify-content: space-between; align-items: baseline; gap: 4mm; background: #000; color: #fff; padding: 2.4mm 4mm; }
+.ficha h3 { font-size: 14pt; overflow-wrap: anywhere; } .ficha .os { font-size: 9.5pt; white-space: nowrap; }
+.ficha dl { padding: 1.4mm 4mm 2mm; }
+.ficha dl div { display: grid; grid-template-columns: 28mm 1fr; padding: 1.1mm 0; }
+.ficha dl div + div { border-top: .5pt solid #e4e6e9; }
+.ficha dt { font-size: 9pt; color: #6b727a; } .ficha dd { font-size: 9.5pt; overflow-wrap: anywhere; }
+.vazio { color: #6b727a; font-style: italic; }
+@media screen { body { max-width: 210mm; margin: 0 auto; } }
+'@
+
+function Montar-Documento($dados) {
+    $pcs = @(Ordenar-Computadores $dados.Computadores)
+    $setores = @($pcs | Group-Object { ([string]$_.Setor).Trim() } | Sort-Object { Chave-Ordem $_.Name })
+    $nomeSetor = { param($n) if ($n) { Esc $n } else { 'Setor não informado' } }
+
+    $maior = ($setores | Measure-Object Count -Maximum).Maximum
+    $linhasSetor = foreach ($s in $setores) { "<tr><td>$(& $nomeSetor $s.Name)</td><td class=barra><i style=`"width:$([int](100 * $s.Count / $maior))%`"></i></td><td class=num>$($s.Count)</td></tr>" }
+    $linhasGeral = foreach ($p in $pcs) {
+        "<tr><td class=num>$(V $p.OS)</td><td class=num><b>$(V $p.Computador)</b></td><td>$(V $p.Setor)</td><td>$(V $p.Processador)</td><td>$(V $p.Memoria)</td><td>$(V $p.Armazenamento)</td></tr>"
+    }
+    $fichas = foreach ($s in $setores) {
+        "<h2>$(& $nomeSetor $s.Name) <small>$(Plural $s.Count)</small></h2><div class=grade>"
+        foreach ($p in $s.Group) {
+            $itens = foreach ($k in $Especificacoes.Keys) { "<div><dt>$($Especificacoes[$k])</dt><dd>$(V $p.$k)</dd></div>" }
+            if (-not [string]::IsNullOrWhiteSpace($p.Observacoes)) { $itens = @($itens) + "<div><dt>Observações</dt><dd>$(Esc $p.Observacoes)</dd></div>" }
+            "<section class=ficha><div class=topo><h3>$(V $p.Computador)</h3><span class=os>OS $(V $p.OS)</span></div><dl>$($itens -join '')</dl></section>"
+        }
+        '</div>'
+    }
+    $logo = if (Test-Path -LiteralPath $ArquivoLogo) { "<img alt=`"$(Esc $Empresa)`" src=`"data:image/png;base64,$([Convert]::ToBase64String([IO.File]::ReadAllBytes($ArquivoLogo)))`">" }
+@"
+<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Inventário de computadores - $(Esc $dados.Cliente)</title><style>$Estilo</style></head><body>
+<header>$logo<p>Inventário de computadores</p><h1>$(Esc $dados.Cliente)</h1>
+<dl class=dados><div><dt>Data</dt><dd>$((Get-Date).ToString('dd/MM/yyyy'))</dd></div><div><dt>Total</dt><dd>$(Plural $pcs.Count)</dd></div><div><dt>Elaborado por</dt><dd>$(Esc $Empresa)</dd></div></dl></header>
+<main><h2>Computadores por setor</h2>
+<table class=setores><thead><tr><th>Setor</th><th></th><th class=num>Quantidade</th></tr></thead><tbody>$($linhasSetor -join '')</tbody><tfoot><tr><td>Total</td><td></td><td class=num>$($pcs.Count)</td></tr></tfoot></table>
+<h2>Relação geral</h2>
+<table><thead><tr><th>OS</th><th>Computador</th><th>Setor</th><th>Processador</th><th>Memória RAM</th><th>Armazenamento</th></tr></thead><tbody>$($linhasGeral -join '')</tbody></table>
+<div class=fichas>$($fichas -join '')</div></main>
+</body></html>
+"@
+}
+
+function Gerar-Documento($dados) {
+    # Devolve o caminho do PDF; se não houver Edge/Chrome utilizável, devolve o do HTML.
+    $limpo = ($dados.Cliente -replace '[^\p{L}\p{Nd} ._-]', ' ' -replace '\s+', ' ').Trim()
+    $base  = Join-Path $Pasta ("Inventario $limpo".Trim())
+    $temp  = Join-Path ([IO.Path]::GetTempPath()) ('inventario_' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $temp | Out-Null
+    try {
+        $html = Join-Path $temp 'inventario.html'
+        $pdf  = Join-Path $temp 'inventario.pdf'
+        [IO.File]::WriteAllText($html, (Montar-Documento $dados), (New-Object Text.UTF8Encoding $true))
+        $navegador = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+                       "$env:ProgramFiles\Google\Chrome\Application\chrome.exe") |
+                     Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        if ($navegador) {
+            # Perfil próprio: sem isso, um Edge já aberto engole o comando e nenhum PDF sai.
+            $argumentos = "--headless --disable-gpu --no-first-run --no-pdf-header-footer --user-data-dir=`"$temp\perfil`" --print-to-pdf=`"$pdf`" `"$(([Uri]$html).AbsoluteUri)`""
+            $proc = Start-Process -FilePath $navegador -ArgumentList $argumentos -PassThru
+            if (-not $proc.WaitForExit(60000)) { try { $proc.Kill() } catch { } }
+            for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $pdf); $i++) { Start-Sleep -Milliseconds 250 }
+        }
+        if (Test-Path -LiteralPath $pdf) { $origem = $pdf; $destino = "$base.pdf" } else { $origem = $html; $destino = "$base.html" }
+        try { Copy-Item -LiteralPath $origem -Destination $destino -Force -ErrorAction Stop }
+        catch { throw "Não consegui gravar `"$destino`". Se o documento estiver aberto, feche e tente de novo." }
+        $destino
+    } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+if ($SemJanela) { return }
+
+# ---------------------------------------------------------------- janela
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Inventário de computadores" Width="1340" Height="700" MinWidth="960" MinHeight="560"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#1B1D20" Foreground="#F1F3F5" UseLayoutRounding="True">
+  <!-- Troca a barra do Windows pela nossa, mantendo arrastar, redimensionar e duplo clique para maximizar -->
+  <WindowChrome.WindowChrome><WindowChrome CaptionHeight="38" ResizeBorderThickness="6" GlassFrameThickness="0,1,0,0" CornerRadius="0" UseAeroCaptionButtons="False"/></WindowChrome.WindowChrome>
+  <Window.Resources>
+    <SolidColorBrush x:Key="Painel" Color="#25282C"/>
+    <SolidColorBrush x:Key="Campo" Color="#1B1D20"/>
+    <SolidColorBrush x:Key="Linha" Color="#434950"/>
+    <SolidColorBrush x:Key="Texto" Color="#F1F3F5"/>
+    <SolidColorBrush x:Key="Suave" Color="#A9B0B8"/>
+    <SolidColorBrush x:Key="Azul" Color="#1F6AE0"/>
+    <SolidColorBrush x:Key="Foco" Color="#6AA5FF"/>
+
+    <Style x:Key="Rotulo" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Suave}"/><Setter Property="FontSize" Value="11"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,3"/></Style>
+    <Style x:Key="Titulo" TargetType="TextBlock"><Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/><Setter Property="FontSize" Value="18"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
+
+    <!-- Botões: ao passar o mouse, um véu da cor do texto aparece por cima do fundo -->
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="{StaticResource Texto}"/>
+      <Setter Property="Background" Value="#33383E"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Linha}"/>
+      <Setter Property="Padding" Value="16,8"/>
+      <Setter Property="Margin" Value="0,0,8,0"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Border x:Name="borda" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
+            <Grid>
+              <Border x:Name="veu" Background="{TemplateBinding Foreground}" Opacity="0" CornerRadius="3"/>
+              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="veu" Storyboard.TargetProperty="Opacity" To="0.18" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+              <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="veu" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="borda" Property="Opacity" Value="0.75"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+      <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="Principal" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Azul}"/><Setter Property="BorderBrush" Value="{StaticResource Azul}"/><Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <!-- "Ler este computador" só fica desativado durante a leitura: cinza, com o arco girando -->
+    <Style x:Key="Leitura" TargetType="Button" BasedOn="{StaticResource Principal}">
+      <Style.Triggers><Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Opacity" Value="1"/><Setter Property="Background" Value="#4D545C"/><Setter Property="BorderBrush" Value="#4D545C"/>
+        <Setter Property="AutomationProperties.Name" Value="Lendo computador..."/>
+        <Setter Property="ContentTemplate"><Setter.Value><DataTemplate>
+          <StackPanel Orientation="Horizontal">
+            <Path Width="16" Height="16" Margin="0,0,10,0" VerticalAlignment="Center" Data="M8,1 A7,7 0 1 1 1,8" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" RenderTransformOrigin="0.5,0.5">
+              <Path.RenderTransform><RotateTransform/></Path.RenderTransform>
+              <Path.Triggers><EventTrigger RoutedEvent="Loaded"><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetProperty="RenderTransform.Angle" From="0" To="360" Duration="0:0:0.9" RepeatBehavior="Forever"/></Storyboard></BeginStoryboard></EventTrigger></Path.Triggers>
+            </Path>
+            <TextBlock Text="Lendo computador..." VerticalAlignment="Center"/>
+          </StackPanel>
+        </DataTemplate></Setter.Value></Setter>
+      </Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="Claro" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="{StaticResource Texto}"/><Setter Property="BorderBrush" Value="{StaticResource Texto}"/><Setter Property="Foreground" Value="#1B1D20"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+    <Style x:Key="Perigo" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FF9A91"/><Setter Property="BorderBrush" Value="#FF9A91"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="Icone" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="FontSize" Value="14"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Padding" Value="7"/><Setter Property="Margin" Value="0"/></Style>
+
+    <Style x:Key="Barra" TargetType="Button">
+      <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+      <Setter Property="IsTabStop" Value="False"/>
+      <Setter Property="Width" Value="48"/>
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{StaticResource Suave}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="{TemplateBinding Background}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#33383E"/><Setter Property="Foreground" Value="White"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="#4D545C"/></Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <Style TargetType="TextBox">
+      <Setter Property="Foreground" Value="{StaticResource Texto}"/>
+      <Setter Property="Background" Value="{StaticResource Campo}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Linha}"/>
+      <Setter Property="CaretBrush" Value="{StaticResource Texto}"/>
+      <Setter Property="SelectionBrush" Value="{StaticResource Foco}"/>
+      <Setter Property="Padding" Value="7,6"/>
+      <Setter Property="Margin" Value="0,0,0,9"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Border x:Name="borda" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
+            <ScrollViewer x:Name="PART_ContentHost"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="#7C858F"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Foreground" Value="{StaticResource Texto}"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ComboBoxItem">
+          <Border x:Name="fundo" Background="Transparent" Padding="9,6" CornerRadius="3"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="fundo" Property="Background" Value="{StaticResource Azul}"/></Trigger></ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="IsEditable" Value="True"/>
+      <Setter Property="IsTextSearchEnabled" Value="False"/>
+      <Setter Property="StaysOpenOnEdit" Value="True"/>
+      <Setter Property="MaxDropDownHeight" Value="280"/>
+      <Setter Property="Foreground" Value="{StaticResource Texto}"/>
+      <Setter Property="Margin" Value="0,0,0,9"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ComboBox">
+          <Grid>
+            <Border x:Name="borda" Background="{StaticResource Campo}" BorderBrush="{StaticResource Linha}" BorderThickness="1" CornerRadius="4"/>
+            <TextBox x:Name="PART_EditableTextBox" Margin="1,1,29,1">
+              <TextBox.Template><ControlTemplate TargetType="TextBox"><Border Background="Transparent"><ScrollViewer x:Name="PART_ContentHost"/></Border></ControlTemplate></TextBox.Template>
+            </TextBox>
+            <ToggleButton HorizontalAlignment="Right" Width="29" Focusable="False" ClickMode="Press" Cursor="Hand" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+              <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                <Border Background="Transparent"><Path x:Name="seta" Data="M0,0 L4.5,4.5 L9,0" Stroke="{StaticResource Suave}" StrokeThickness="1.6" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="seta" Property="Stroke" Value="{StaticResource Texto}"/></Trigger></ControlTemplate.Triggers>
+              </ControlTemplate></ToggleButton.Template>
+            </ToggleButton>
+            <Popup x:Name="PART_Popup" Placement="Bottom" VerticalOffset="3" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade" IsOpen="{TemplateBinding IsDropDownOpen}">
+              <Border Background="#2E3237" BorderBrush="#5B636C" BorderThickness="1" CornerRadius="4" Padding="3" MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+              </Border>
+            </Popup>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="#7C858F"/></Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="borda" Property="BorderBrush" Value="{StaticResource Foco}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+
+    <Style x:Key="Trilho" TargetType="RepeatButton"><Setter Property="Focusable" Value="False"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter></Style>
+    <Style x:Key="Puxador" TargetType="Thumb"><Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="Thumb">
+        <Border x:Name="b" Background="#4D545C" CornerRadius="3" Margin="2"/>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#7C858F"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value></Setter></Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="11"/><Setter Property="MinWidth" Value="0"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="ScrollBar">
+          <Track x:Name="PART_Track" IsDirectionReversed="True">
+            <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource Trilho}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+            <Track.Thumb><Thumb Style="{StaticResource Puxador}"/></Track.Thumb>
+            <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource Trilho}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+          </Track>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+      <Style.Triggers><Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto"/><Setter Property="Height" Value="11"/><Setter Property="MinHeight" Value="0"/>
+        <Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Track x:Name="PART_Track">
+              <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource Trilho}" Command="ScrollBar.PageLeftCommand"/></Track.DecreaseRepeatButton>
+              <Track.Thumb><Thumb Style="{StaticResource Puxador}"/></Track.Thumb>
+              <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource Trilho}" Command="ScrollBar.PageRightCommand"/></Track.IncreaseRepeatButton>
+            </Track>
+          </ControlTemplate>
+        </Setter.Value></Setter>
+      </Trigger></Style.Triggers>
+    </Style>
+
+    <Style TargetType="DataGridColumnHeader">
+      <Setter Property="Foreground" Value="{StaticResource Suave}"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Template"><Setter.Value>
+        <ControlTemplate TargetType="DataGridColumnHeader">
+          <Grid>
+            <Border Background="Transparent" BorderBrush="{StaticResource Suave}" BorderThickness="0,0,0,1" Padding="10,7">
+              <StackPanel Orientation="Horizontal"><ContentPresenter/><Path x:Name="ordem" Visibility="Collapsed" Margin="6,0,0,0" VerticalAlignment="Center" Fill="{StaticResource Foco}" Data="M0,4 L3.5,0 L7,4 Z"/></StackPanel>
+            </Border>
+            <Thumb x:Name="PART_RightHeaderGripper" HorizontalAlignment="Right" Width="6" Cursor="SizeWE"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="Transparent"/></ControlTemplate></Thumb.Template></Thumb>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Texto}"/></Trigger>
+            <Trigger Property="SortDirection" Value="Ascending"><Setter TargetName="ordem" Property="Visibility" Value="Visible"/></Trigger>
+            <Trigger Property="SortDirection" Value="Descending"><Setter TargetName="ordem" Property="Visibility" Value="Visible"/><Setter TargetName="ordem" Property="Data" Value="M0,0 L3.5,4 L7,0 Z"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value></Setter>
+    </Style>
+    <Style TargetType="DataGridRow">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#2E3237"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#1D4480"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style TargetType="DataGridCell">
+      <Setter Property="Foreground" Value="{StaticResource Texto}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell"><Border Background="Transparent" Padding="10,0"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Celula" TargetType="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/></Style>
+    <Style TargetType="ToolTip"><Setter Property="Background" Value="#2E3237"/><Setter Property="Foreground" Value="{StaticResource Texto}"/><Setter Property="BorderBrush" Value="#5B636C"/></Style>
+  </Window.Resources>
+  <Border>
+  <!-- Maximizada, a janela passa alguns pixels da borda da tela; esta folga compensa -->
+  <Border.Style><Style TargetType="Border"><Style.Triggers><DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized"><Setter Property="Padding" Value="8"/></DataTrigger></Style.Triggers></Style></Border.Style>
+  <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Height="38" Background="Black">
+      <Button x:Name="BarraFechar" DockPanel.Dock="Right" Content="&#xE8BB;" ToolTip="Fechar" AutomationProperties.Name="Fechar">
+        <Button.Style><Style TargetType="Button" BasedOn="{StaticResource Barra}"><Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#C42B1C"/></Trigger></Style.Triggers></Style></Button.Style>
+      </Button>
+      <Button x:Name="BarraMaximizar" DockPanel.Dock="Right">
+        <Button.Style><Style TargetType="Button" BasedOn="{StaticResource Barra}">
+          <Setter Property="Content" Value="&#xE922;"/><Setter Property="ToolTip" Value="Tela cheia"/><Setter Property="AutomationProperties.Name" Value="Tela cheia"/>
+          <Style.Triggers><DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized"><Setter Property="Content" Value="&#xE923;"/><Setter Property="ToolTip" Value="Restaurar tamanho"/><Setter Property="AutomationProperties.Name" Value="Restaurar tamanho"/></DataTrigger></Style.Triggers>
+        </Style></Button.Style>
+      </Button>
+      <Button x:Name="BarraMinimizar" DockPanel.Dock="Right" Style="{StaticResource Barra}" Content="&#xE921;" ToolTip="Minimizar" AutomationProperties.Name="Minimizar"/>
+      <TextBlock Text="Inventário de computadores" FontFamily="Bahnschrift, Segoe UI" FontSize="14" Margin="20,0,0,0" VerticalAlignment="Center"/>
+    </DockPanel>
+    <Border DockPanel.Dock="Top" Background="Black" Padding="20,4,20,14">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Margin="40,0,0,0">
+          <TextBlock Text="ELABORADO POR" Style="{StaticResource Rotulo}" Margin="0,0,0,8"/>
+          <Image x:Name="Logo" Height="36" HorizontalAlignment="Left" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <TextBlock x:Name="Empresa" Style="{StaticResource Titulo}"/>
+        </StackPanel>
+        <StackPanel VerticalAlignment="Center"><TextBlock Text="CLIENTE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Cliente" Margin="0" FontSize="15"/></StackPanel>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Padding="20,7,8,7" Background="{StaticResource Painel}">
+      <DockPanel>
+        <Button x:Name="BtnApagarTudo" DockPanel.Dock="Right" Style="{StaticResource Perigo}" Content="Apagar tudo" FontSize="11" Padding="9,3" Margin="12,0,0,0" VerticalAlignment="Center"/>
+        <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{StaticResource Suave}"/>
+      </DockPanel>
+    </Border>
+    <Grid Margin="20,18,20,18">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="400"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Border Background="{StaticResource Painel}" CornerRadius="6" Padding="18,16,10,16">
+        <DockPanel>
+          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,14"/>
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
+            <Button x:Name="BtnSalvar" Style="{StaticResource Claro}" Content="Salvar computador"/>
+            <Button x:Name="BtnNovo" Content="Limpar ficha"/>
+          </StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+            <StackPanel Margin="0,0,8,0">
+              <TextBlock x:Name="Modo" Text="Nova ficha" Style="{StaticResource Titulo}" Margin="0,0,0,10"/>
+              <UniformGrid Columns="2">
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="ORDEM DE SERVIÇO" Style="{StaticResource Rotulo}"/><TextBox x:Name="OS"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="COMPUTADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Computador"/></StackPanel>
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="SETOR" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Setor"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="TÉCNICO" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Tecnico"/></StackPanel>
+              </UniformGrid>
+              <UniformGrid Columns="2" Margin="0,8,0,0">
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Processador"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="MEMÓRIA RAM" Style="{StaticResource Rotulo}"/><TextBox x:Name="Memoria"/></StackPanel>
+              </UniformGrid>
+              <TextBlock Text="PLACA DE VÍDEO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Video"/>
+              <TextBlock Text="ARMAZENAMENTO" Style="{StaticResource Rotulo}"/><TextBox x:Name="Armazenamento"/>
+              <UniformGrid Columns="2">
+                <StackPanel Margin="0,0,6,0"><TextBlock Text="FONTE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Fonte"/></StackPanel>
+                <StackPanel Margin="6,0,0,0"><TextBlock Text="GABINETE" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Gabinete"/></StackPanel>
+              </UniformGrid>
+              <TextBlock Text="Nº DO CLONE (opcional, separe com vírgula)" Style="{StaticResource Rotulo}" Margin="0,8,0,3"/><TextBox x:Name="Clones"/>
+              <TextBlock Text="OBSERVAÇÕES (opcional)" Style="{StaticResource Rotulo}"/><TextBox x:Name="Observacoes" TextWrapping="Wrap" MinLines="2" Margin="0"/>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+      <DockPanel Grid.Column="2">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+          <Button x:Name="BtnPDF" DockPanel.Dock="Right" Style="{StaticResource Claro}" Content="Gerar documento PDF" Margin="0"/>
+          <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22"/>
+        </DockPanel>
+        <Button x:Name="BtnExcluir" DockPanel.Dock="Bottom" Style="{StaticResource Perigo}" Content="Excluir selecionado" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+        <Grid>
+          <DataGrid x:Name="Lista" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column" CanUserResizeRows="False"
+                    GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#33383E" Background="Transparent" BorderThickness="0" MinRowHeight="36">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="OS" Binding="{Binding OS}" Width="72" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="COMPUTADOR" Binding="{Binding Computador}" Width="1.15*">
+                <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource Celula}"><Setter Property="FontWeight" Value="SemiBold"/></Style></DataGridTextColumn.ElementStyle>
+              </DataGridTextColumn>
+              <DataGridTextColumn Header="SETOR" Binding="{Binding Setor}" Width="*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="PROCESSADOR" Binding="{Binding Processador}" Width="1.6*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="MEMÓRIA RAM" Binding="{Binding Memoria}" Width="1.1*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="ARMAZENAMENTO" Binding="{Binding Armazenamento}" Width="1.9*">
+                <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource Celula}"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,5"/></Style></DataGridTextColumn.ElementStyle>
+              </DataGridTextColumn>
+              <DataGridTextColumn Header="TÉCNICO" Binding="{Binding Tecnico}" Width="*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTemplateColumn Width="52" CanUserResize="False">
+                <DataGridTemplateColumn.CellTemplate><DataTemplate>
+                  <Button Style="{StaticResource Icone}" Content="&#xE70F;" ToolTip="Editar" AutomationProperties.Name="{Binding Computador, StringFormat=Editar {0}}"/>
+                </DataTemplate></DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
+            </DataGrid.Columns>
+          </DataGrid>
+          <TextBlock Text="Nenhum computador salvo ainda. Clique em &quot;Ler este computador&quot; para começar." IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Suave}">
+            <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding HasItems, ElementName=Lista}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+          </TextBlock>
+        </Grid>
+      </DockPanel>
+    </Grid>
+  </DockPanel>
+  </Border>
+</Window>
+'@
+
+[xml]$xamlCaixa = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Inventário" SizeToContent="WidthAndHeight" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterScreen"
+        FontFamily="Segoe UI" FontSize="13" Background="#25282C" Foreground="#F1F3F5" UseLayoutRounding="True">
+  <Border BorderBrush="#5B636C" BorderThickness="1">
+  <StackPanel Margin="26,24,26,22" MinWidth="300">
+    <TextBlock x:Name="Texto" MaxWidth="480" TextWrapping="Wrap" LineHeight="20" HorizontalAlignment="Left"/>
+    <StackPanel x:Name="Botoes" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,-8,0"/>
+  </StackPanel>
+  </Border>
+</Window>
+'@
+
+# Moldura escura. Em Windows que não aceita o pedido, o contorno fica claro e o resto funciona igual.
+try { Add-Type -Namespace Inventario -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr janela, int atributo, ref int valor, int tamanho);' } catch { }
+function Abrir-Xaml([xml]$x) {
+    $j = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x))
+    $j.Add_SourceInitialized({
+        try { $sim = 1; [void][Inventario.Dwm]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $this).Handle, 20, [ref]$sim, 4) } catch { }
+    })
+    $j
+}
+
+$janela = Abrir-Xaml $xaml
+$janela.Height = [math]::Min(860, [Windows.SystemParameters]::WorkArea.Height)
+$janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
+$ui = @{}
+foreach ($n in 'Cliente','Empresa','Logo','Status','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
+               'OS','Computador','Setor','Tecnico','Processador','Memoria','Video','Armazenamento','Fonte','Gabinete','Clones','Observacoes') {
+    $ui[$n] = $janela.FindName($n)
+}
+$Campos = 'OS','Computador','Setor','Tecnico','Processador','Memoria','Video','Armazenamento','Fonte','Gabinete','Clones','Observacoes'
+$script:IdEditando = $null
+$script:Atualizando = $false
+
+# Caixa de mensagem no tema da janela (a do Windows é sempre clara). Fechar no X ou no Esc vale o último botão.
+function Perguntar([string]$texto, $botoes = @('Yes','No'), $padrao = @($botoes)[0]) {
+    $rotulos = @{ OK = 'OK'; Yes = 'Sim'; No = 'Não'; Cancel = 'Cancelar' }
+    $botoes = @($botoes)
+    $caixa = Abrir-Xaml $xamlCaixa
+    $caixa.Resources.MergedDictionaries.Add($janela.Resources)
+    if ($janela.IsVisible) { $caixa.Owner = $janela; $caixa.WindowStartupLocation = 'CenterOwner' }
+    $caixa.FindName('Texto').Text = $texto
+    $caixa.Tag = $botoes[-1]
+    $caixa.Add_MouseLeftButtonDown({ $this.DragMove() })
+    foreach ($b in $botoes) {
+        $botao = New-Object Windows.Controls.Button -Property @{ Name = "Resposta$b"; Content = $rotulos[$b]; Tag = $b; MinWidth = 92; IsDefault = ($b -eq $padrao); IsCancel = ($b -eq $botoes[-1]) }
+        if ($b -eq $padrao) { $botao.Style = $janela.Resources['Principal']; [Windows.Input.FocusManager]::SetFocusedElement($caixa, $botao) }
+        $botao.Add_Click({ $j = [Windows.Window]::GetWindow($this); $j.Tag = $this.Tag; $j.Close() })
+        [void]$caixa.FindName('Botoes').Children.Add($botao)
+    }
+    [void]$caixa.ShowDialog()
+    [string]$caixa.Tag
+}
+function Avisar($texto) { [void](Perguntar $texto 'OK') }
+function Tentar([scriptblock]$acao) {
+    try { & $acao } catch { Avisar $_.Exception.GetBaseException().Message }
+    finally { $janela.Cursor = $null }
+}
+function Mostrar-Ocupado($texto) {
+    $ui.Status.Text = $texto
+    $janela.Cursor = [Windows.Input.Cursors]::Wait
+    # Deixa a janela se redesenhar antes do trabalho demorado
+    $janela.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
+}
+
+function Atualizar-Lista {
+    $dados = Ler-Dados
+    $script:Atualizando = $true
+    try {
+        $linhas = foreach ($p in (Ordenar-Computadores $dados.Computadores)) {
+            [pscustomobject]@{ Id = $p.Id; OS = $p.OS; Computador = $p.Computador; Setor = $p.Setor; Processador = $p.Processador; Memoria = $p.Memoria; Armazenamento = $p.Armazenamento; Tecnico = $p.Tecnico }
+        }
+        $ui.Lista.ItemsSource = @($linhas | Where-Object { $_ })
+        $ui.Total.Text = "$(Plural $dados.Computadores.Count) no inventário"
+        $sugestoes = @{ Setor = @(); Tecnico = $Tecnicos; Fonte = @('ATX 200W','ATX 350W','ATX 500W'); Gabinete = @('Básico','Notebook') }
+        foreach ($c in $sugestoes.Keys) {
+            $texto = $ui[$c].Text
+            $ui[$c].ItemsSource = @(@($dados.Computadores | ForEach-Object { $_.$c }) + $sugestoes[$c] | Where-Object { $_ } | Sort-Object -Unique)
+            $ui[$c].Text = $texto
+        }
+    } finally { $script:Atualizando = $false }
+}
+
+function Limpar-Ficha {
+    $script:IdEditando = $null
+    foreach ($c in $Campos) { $ui[$c].Text = '' }
+    $ui.Modo.Text = 'Nova ficha'
+    $script:Atualizando = $true; $ui.Lista.SelectedItem = $null; $script:Atualizando = $false
+}
+
+function Gravar-Cabecalho($dados) {
+    if (-not $ui.Cliente.Text.Trim()) { $ui.Cliente.Text = $Clientes[0] }
+    $dados.Cliente = $ui.Cliente.Text.Trim()
+}
+
+$ui.BarraMinimizar.Add_Click({ $janela.WindowState = 'Minimized' })
+$ui.BarraMaximizar.Add_Click({ $janela.WindowState = if ($janela.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' } })
+$ui.BarraFechar.Add_Click({ $janela.Close() })
+
+# Ao sair do campo, mostra como o nome digitado vai ficar na lista e no PDF.
+foreach ($n in 'Processador','Memoria','Video','Armazenamento') {
+    $ui[$n].Add_LostKeyboardFocus({ Tentar { $this.Text = Padronizar $this.Name $this.Text } })
+}
+
+# Clicar no texto de um campo com opções já abre a lista, sem precisar da seta.
+$script:MenuFechou = $false
+foreach ($n in 'Cliente','Setor','Tecnico','Fonte','Gabinete') {
+    $ui[$n].Add_PreviewMouseLeftButtonUp({
+        if ($this.HasItems -and $this.Template.FindName('PART_EditableTextBox', $this).IsMouseOver) { $this.IsDropDownOpen = $true }
+    })
+    # Marca na lista o que está escrito. Sem isso, escolher de novo o mesmo item depois de limpar a ficha não faz nada.
+    $ui[$n].Add_DropDownOpened({
+        $texto = $this.Text; $this.SelectedIndex = $this.Items.IndexOf($texto); $this.Text = $texto
+        $this.Template.FindName('PART_EditableTextBox', $this).SelectAll()
+    })
+    $ui[$n].Add_PreviewMouseLeftButtonDown({ $script:MenuFechou = $this.IsDropDownOpen -and $args[1].OriginalSource -eq $this })
+}
+# O Windows gasta o clique que fecha uma lista aberta; aqui ele é repassado ao botão ou campo clicado.
+$janela.Add_PreviewMouseLeftButtonDown({ $script:MenuFechou = $false })
+$janela.Add_PreviewMouseLeftButtonUp({
+    if (-not $script:MenuFechou) { return }
+    $script:MenuFechou = $false
+    $alvo = $args[1].OriginalSource
+    while ($alvo -is [Windows.Media.Visual] -and $alvo -isnot [Windows.Controls.Button] -and $alvo -isnot [Windows.Controls.TextBox]) { $alvo = [Windows.Media.VisualTreeHelper]::GetParent($alvo) }
+    if ($alvo -is [Windows.Controls.TextBox]) { [void]$alvo.Focus() }
+    elseif ($alvo -is [Windows.Controls.Button]) { $alvo.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+})
+
+# A leitura roda em segundo plano, para a janela não travar e a animação do botão aparecer.
+# Enquanto isso a ficha não pode ser salva nem trocada, senão o hardware cairia na ficha de outro computador.
+function Travar-Janela([bool]$travar) {
+    foreach ($n in 'BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnExcluir','BtnApagarTudo','Lista') { $ui[$n].IsEnabled = -not $travar }
+}
+
+$ui.BtnLer.Add_Click({ Tentar {
+    if ($script:IdEditando) {
+        $r = Perguntar "Você está editando $($ui.Computador.Text).`n`nSim = atualizar essa ficha com o hardware deste computador.`nNão = começar uma ficha nova." 'Yes','No','Cancel'
+        if ($r -eq 'Cancel') { return }
+        if ($r -eq 'No') { Limpar-Ficha }
+    }
+    $script:Leitura = [PowerShell]::Create().AddScript('param($programa) . $programa -SemJanela; Ler-Hardware').AddArgument($PSCommandPath)
+    $script:Andamento = $script:Leitura.BeginInvoke()
+    Travar-Janela $true
+    $ui.Status.Text = 'Lendo o hardware deste computador. Você já pode preencher a OS, o setor e o técnico.'
+    [void]$ui.OS.Focus()
+    $relogio.Start()
+} })
+
+$relogio = New-Object Windows.Threading.DispatcherTimer
+$relogio.Interval = [TimeSpan]::FromMilliseconds(100)
+$relogio.Add_Tick({
+    if (-not $script:Andamento.IsCompleted) { return }
+    $relogio.Stop()
+    Travar-Janela $false
+    $ui.Status.Text = ''
+    Tentar {
+        try { $hw = @($script:Leitura.EndInvoke($script:Andamento))[0] } finally { $script:Leitura.Dispose() }
+        foreach ($k in $hw.Keys) { if ($hw[$k]) { $ui[$k].Text = $hw[$k] } }
+        $faltou = @('Processador','Memoria','Video','Armazenamento' | Where-Object { -not $hw[$_] } | ForEach-Object { $Especificacoes[$_] })
+        if ($faltou) {
+            $msg = "Não foi possível identificar: $($faltou -join ', '). Preencha à mão."
+            if (-not $hw.Video) { $msg += ' O driver de vídeo pode não estar instalado.' }
+            $ui.Status.Text = $msg
+        } else { $ui.Status.Text = 'Hardware lido. Confira e complete OS, setor, técnico, fonte e gabinete.' }
+    }
+})
+
+$ui.BtnNovo.Add_Click({ Tentar { Limpar-Ficha } })
+
+$ui.BtnSalvar.Add_Click({ Tentar {
+    $ficha = [ordered]@{ Id = $script:IdEditando }
+    foreach ($c in $Campos) { $ficha[$c] = Padronizar $c $ui[$c].Text }
+    $faltando = @(Listar-Faltando $ficha)
+    if ($faltando) {
+        Avisar "Não dá para salvar ainda. Falta preencher:`n`n$($faltando -join "`n")"
+        [void]$ui[@($Obrigatorios.Keys | Where-Object { -not $ficha[$_] })[0]].Focus()
+        return
+    }
+
+    # Relê o arquivo antes de gravar: outra pessoa pode ter salvo pela rede.
+    $dados = Ler-Dados
+    $outros = @($dados.Computadores | Where-Object { $_.Id -ne $script:IdEditando })
+    $igual = $outros | Where-Object { $_.Computador -eq $ficha.Computador -and $_.Setor -eq $ficha.Setor } | Select-Object -First 1
+    if ($igual) {
+        if ((Perguntar "$($ficha.Computador) do setor $($ficha.Setor) já está no inventário (OS $($igual.OS)). Substituir a ficha existente?") -ne 'Yes') { return }
+        $outros = @($outros | Where-Object { $_.Id -ne $igual.Id })
+    }
+    $mesmaOS = $outros | Where-Object { $_.OS -eq $ficha.OS } | Select-Object -First 1
+    if ($mesmaOS) {
+        if ((Perguntar "A OS $($ficha.OS) já está em $($mesmaOS.Computador) ($($mesmaOS.Setor)). Salvar assim mesmo?") -ne 'Yes') { return }
+    }
+    if (-not $ficha.Id) { $ficha.Id = [guid]::NewGuid().ToString() }
+    $dados.Computadores = @($outros) + [pscustomobject]$ficha
+    Gravar-Cabecalho $dados
+    Gravar-Dados $dados
+    Limpar-Ficha
+    Atualizar-Lista
+    $ui.Status.Text = "$($ficha.Computador) salvo."
+} })
+
+function Editar-Ficha($id) {
+    $p = @((Ler-Dados).Computadores | Where-Object { $_.Id -eq $id })[0]
+    if (-not $p) { Atualizar-Lista; return }
+    foreach ($c in $Campos) { $ui[$c].Text = [string]$p.$c }
+    $script:IdEditando = $id
+    $ui.Modo.Text = "Editando $($p.Computador)"
+}
+
+$ui.Lista.Add_SelectionChanged({ Tentar {
+    if ($script:Atualizando -or -not $ui.Lista.SelectedItem) { return }
+    Editar-Ficha $ui.Lista.SelectedItem.Id
+} })
+
+# Lápis de cada linha. O título das colunas também gera Click, por isso a conferência do tipo.
+$ui.Lista.AddHandler([Windows.Controls.Primitives.ButtonBase]::ClickEvent, [Windows.RoutedEventHandler]{
+    $lapis = $args[1].OriginalSource
+    if ($lapis -isnot [Windows.Controls.Button]) { return }
+    Tentar {
+        $ui.Lista.SelectedItem = $lapis.DataContext
+        Editar-Ficha $lapis.DataContext.Id
+        [void]$ui.OS.Focus()
+    }
+})
+
+$ui.BtnExcluir.Add_Click({ Tentar {
+    $sel = $ui.Lista.SelectedItem
+    if (-not $sel) { Avisar 'Selecione um computador na lista.'; return }
+    if ((Perguntar "Excluir $($sel.Computador) ($($sel.Setor), OS $($sel.OS)) do inventário?") -ne 'Yes') { return }
+    $dados = Ler-Dados
+    $dados.Computadores = @($dados.Computadores | Where-Object { $_.Id -ne $sel.Id })
+    Gravar-Dados $dados
+    Limpar-Ficha
+    Atualizar-Lista
+    $ui.Status.Text = "$($sel.Computador) excluído."
+} })
+
+$ui.BtnApagarTudo.Add_Click({ Tentar {
+    $texto = "Apagar TODOS os dados: as fichas de todos os computadores e o nome do cliente?`n`nO arquivo atual fica guardado na pasta, com o nome dados_apagados e a data."
+    # 'No' é o botão padrão: um Enter sem querer não apaga nada.
+    if ((Perguntar $texto -padrao 'No') -ne 'Yes') { return }
+    Apagar-Dados
+    $ui.Cliente.Text = $Clientes[0]
+    Limpar-Ficha
+    Atualizar-Lista
+    $ui.Status.Text = 'Todos os dados foram apagados.'
+} })
+
+$ui.BtnPDF.Add_Click({ Tentar {
+    $dados = Ler-Dados
+    if (-not $dados.Computadores.Count) { Avisar 'Nenhum computador salvo ainda.'; return }
+    $incompletos = @(Ordenar-Computadores $dados.Computadores | Where-Object { @(Listar-Faltando $_).Count })
+    if ($incompletos) {
+        $nomes = ($incompletos | Select-Object -First 10 | ForEach-Object { "$($_.Computador) ($($_.Setor)): $(@(Listar-Faltando $_) -join ', ')" }) -join "`n"
+        if ((Perguntar "Há $($incompletos.Count) ficha(s) incompleta(s), que sairão como `"Não informado`":`n`n$nomes`n`nGerar assim mesmo?") -ne 'Yes') { return }
+    }
+    Gravar-Cabecalho $dados
+    Gravar-Dados $dados
+    Mostrar-Ocupado 'Gerando o documento...'
+    $arquivo = Gerar-Documento $dados
+    if ($arquivo -like '*.pdf') { $ui.Status.Text = "Documento gerado: $arquivo" }
+    else { $ui.Status.Text = 'Não encontrei o Edge para gerar o PDF. Abri a versão web: use Ctrl+P e "Salvar como PDF".' }
+    Start-Process -FilePath $arquivo
+} })
+
+$janela.Add_Closing({
+    try {
+        $dados = Ler-Dados
+        if ($dados.Cliente -ne $ui.Cliente.Text.Trim()) { Gravar-Cabecalho $dados; Gravar-Dados $dados }
+    } catch { }
+})
+
+Tentar {
+    $inicio = Ler-Dados
+    $ui.Cliente.ItemsSource = @($Clientes + $inicio.Cliente | Sort-Object -Unique)
+    $ui.Cliente.Text = $inicio.Cliente
+    $ui.Empresa.Text = $Empresa
+    if (Test-Path -LiteralPath $ArquivoLogo) {
+        # Lê para a memória, para não prender o arquivo do pendrive.
+        $imagem = New-Object Windows.Media.Imaging.BitmapImage
+        $imagem.BeginInit(); $imagem.StreamSource = New-Object IO.MemoryStream (,[IO.File]::ReadAllBytes($ArquivoLogo)); $imagem.EndInit()
+        $ui.Logo.Source = $imagem
+        [Windows.Automation.AutomationProperties]::SetName($ui.Logo, $Empresa)
+        $ui.Empresa.Visibility = 'Collapsed'
+    }
+    Atualizar-Lista
+    $ui.Status.Text = 'Abra este programa em cada computador do cliente e clique em "Ler este computador".'
+}
+[void]$janela.ShowDialog()

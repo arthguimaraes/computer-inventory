@@ -1,0 +1,4 @@
+@echo off
+title Inventario - nao feche esta janela
+powershell.exe -NoProfile -STA -ExecutionPolicy RemoteSigned -File "%~dp0Inventario.ps1"
+if errorlevel 1 pause
