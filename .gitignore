@@ -1,7 +1,9 @@
 # Client data and generated documents: never publish / Dados do cliente e documentos gerados: nunca publicar
 dados*.json
 dados.json.*
+data/*/
 pdfs/
+planilhas/
 Inventario *.pdf
 Inventario *.html
 Contexto.md
