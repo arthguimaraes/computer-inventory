@@ -17,7 +17,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 - **Tidy names:** text typed by hand is completed when it is unambiguous. `i5 7400` becomes `Intel Core i5-7400`, and `ssd 240 e hd 1tb` becomes `SSD 240GB + HDD 1TB`. Anything not recognized stays as typed.
 - **Required fields:** a computer is only saved when all the mandatory fields are filled in. Processor release, socket, clone number and notes are optional.
 - **Notes and services:** free text with paragraphs, printed in the PDF.
-- **PDF report:** computers grouped by department, with the shop's logo.
+- **PDF report:** computers grouped by department, with the shop's logo. Each report is a new file in the `pdfs` folder, with the client, the date and the number of the day, such as `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
 - **Safer data:** every save keeps a backup of the previous version, and "Apagar tudo" (delete all) renames the data file instead of erasing it.
 
 ### Requirements
@@ -34,32 +34,32 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
    Get-ChildItem -Recurse | Unblock-File
    ```
 
-3. Open `Abrir_Inventario.bat` on each computer.
+3. Open `ABRIR INVENTÁRIO.bat` on each computer. Keep it next to the `data` folder.
 4. Click **Ler este computador** (read this computer), fill in the remaining fields and click **Salvar computador** (save computer).
 5. When all the computers are saved, click **Gerar documento PDF** (generate PDF).
 
 ### Customize
 
-- **Clients, technicians and shop name:** edit `$Clientes`, `$Tecnicos` and `$Empresa` at the top of `Inventario.ps1`. Save the file as UTF-8 with BOM, otherwise accented letters break.
-- **Logo:** replace `logo.png`. Use a white logo on a transparent background. Without the file, the shop name is shown instead.
-- **Processors:** add lines to `processadores.csv` (`Modelo;Lancamento;Socket`, saved as UTF-8).
+- **Clients, technicians and shop name:** edit `$Clientes`, `$Tecnicos` and `$Empresa` at the top of `data/Inventario.ps1`. Save the file as UTF-8 with BOM, otherwise accented letters break.
+- **Logo:** replace `data/logo.png`. Use a white logo on a transparent background. Without the file, the shop name is shown instead.
+- **Processors:** add lines to `data/processadores.csv` (`Modelo;Lancamento;Socket`, saved as UTF-8).
 
 ### Files
 
 | File | Purpose |
 |---|---|
-| `Inventario.ps1` | The whole app: data, hardware reading, report and window |
-| `Abrir_Inventario.bat` | Opens the app |
-| `logo.png` | Logo used in the window and in the PDF |
-| `processadores.csv` | Release quarter and socket of each processor |
-| `Testar-Nomes.ps1` | Tests the hardware name completion and the processor lookup |
+| `data/Inventario.ps1` | The whole app: data, hardware reading, report and window |
+| `ABRIR INVENTÁRIO.bat` | Opens the app |
+| `data/logo.png` | Logo used in the window and in the PDF |
+| `data/processadores.csv` | Release quarter and socket of each processor |
+| `data/Testar-Nomes.ps1` | Tests the hardware name completion and the processor lookup |
 
-The records are stored in `dados.json`, in the same folder. That file and the generated reports hold client data, so `.gitignore` keeps them out of the repository.
+The records are stored in `data/dados.json`, and the reports in the `pdfs` folder, which is created with the first report. That file and the generated reports hold client data, so `.gitignore` keeps them out of the repository.
 
 ### Tests
 
 ```powershell
-powershell -ExecutionPolicy RemoteSigned -File .\Testar-Nomes.ps1
+powershell -ExecutionPolicy RemoteSigned -File .\data\Testar-Nomes.ps1
 ```
 
 ### Known limitations
@@ -88,7 +88,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 - **Nomes arrumados:** o texto digitado à mão é completado quando não há dúvida. `i5 7400` vira `Intel Core i5-7400`, e `ssd 240 e hd 1tb` vira `SSD 240GB + HDD 1TB`. O que não é reconhecido fica como foi digitado.
 - **Campos obrigatórios:** o computador só é salvo com todos os campos obrigatórios preenchidos. Lançamento do processador, socket, número do clone e observações são opcionais.
 - **Observações e serviços realizados:** texto livre com parágrafos, que sai no PDF.
-- **Documento em PDF:** computadores agrupados por setor, com a logo da loja.
+- **Documento em PDF:** computadores agrupados por setor, com a logo da loja. Cada documento é um arquivo novo na pasta `pdfs`, com o cliente, a data e o número do dia, como `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
 - **Dados mais seguros:** cada gravação guarda uma cópia da versão anterior, e "Apagar tudo" renomeia o arquivo de dados em vez de excluí-lo.
 
 ### Requisitos
@@ -105,32 +105,32 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
    Get-ChildItem -Recurse | Unblock-File
    ```
 
-3. Abra o `Abrir_Inventario.bat` em cada computador.
+3. Abra o `ABRIR INVENTÁRIO.bat` em cada computador. Ele precisa ficar ao lado da pasta `data`.
 4. Clique em **Ler este computador**, preencha os campos que faltam e clique em **Salvar computador**.
 5. Com todos os computadores salvos, clique em **Gerar documento PDF**.
 
 ### Personalizar
 
-- **Clientes, técnicos e nome da loja:** edite `$Clientes`, `$Tecnicos` e `$Empresa` no início do `Inventario.ps1`. Salve o arquivo em UTF-8 com BOM, senão os acentos quebram.
-- **Logo:** troque o `logo.png`. Use uma logo branca com fundo transparente. Sem o arquivo, aparece o nome da loja.
-- **Processadores:** acrescente linhas no `processadores.csv` (`Modelo;Lancamento;Socket`, salvo em UTF-8).
+- **Clientes, técnicos e nome da loja:** edite `$Clientes`, `$Tecnicos` e `$Empresa` no início do `data/Inventario.ps1`. Salve o arquivo em UTF-8 com BOM, senão os acentos quebram.
+- **Logo:** troque o `data/logo.png`. Use uma logo branca com fundo transparente. Sem o arquivo, aparece o nome da loja.
+- **Processadores:** acrescente linhas no `data/processadores.csv` (`Modelo;Lancamento;Socket`, salvo em UTF-8).
 
 ### Arquivos
 
 | Arquivo | Função |
 |---|---|
-| `Inventario.ps1` | O programa inteiro: dados, leitura do hardware, documento e janela |
-| `Abrir_Inventario.bat` | Abre o programa |
-| `logo.png` | Logo usada na janela e no PDF |
-| `processadores.csv` | Trimestre de lançamento e socket de cada processador |
-| `Testar-Nomes.ps1` | Testa os nomes de hardware completados e a busca do processador |
+| `data/Inventario.ps1` | O programa inteiro: dados, leitura do hardware, documento e janela |
+| `ABRIR INVENTÁRIO.bat` | Abre o programa |
+| `data/logo.png` | Logo usada na janela e no PDF |
+| `data/processadores.csv` | Trimestre de lançamento e socket de cada processador |
+| `data/Testar-Nomes.ps1` | Testa os nomes de hardware completados e a busca do processador |
 
-As fichas ficam no `dados.json`, na mesma pasta. Esse arquivo e os documentos gerados têm dados do cliente, por isso o `.gitignore` os mantém fora do repositório.
+As fichas ficam no `data/dados.json`, e os documentos, na pasta `pdfs`, criada junto com o primeiro documento. Esse arquivo e os documentos gerados têm dados do cliente, por isso o `.gitignore` os mantém fora do repositório.
 
 ### Testes
 
 ```powershell
-powershell -ExecutionPolicy RemoteSigned -File .\Testar-Nomes.ps1
+powershell -ExecutionPolicy RemoteSigned -File .\data\Testar-Nomes.ps1
 ```
 
 ### Limitações conhecidas

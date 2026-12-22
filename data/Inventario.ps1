@@ -4,6 +4,7 @@ param([switch]$SemJanela)
 
 $ErrorActionPreference = 'Stop'
 $Pasta        = $PSScriptRoot
+$PastaPdfs    = Join-Path (Split-Path $Pasta) 'pdfs'   # fica ao lado da pasta data; é criada se não existir
 $ArquivoDados = Join-Path $Pasta 'dados.json'
 $ArquivoLogo  = Join-Path $Pasta 'logo.png'   # logo branca com fundo transparente; sem o arquivo, sai só o nome da loja
 $ArquivoProcessadores = Join-Path $Pasta 'processadores.csv'   # lançamento e socket de cada processador; dá para acrescentar linhas
@@ -349,7 +350,11 @@ function Montar-Documento($dados) {
 function Gerar-Documento($dados) {
     # Devolve o caminho do PDF; se não houver Edge/Chrome utilizável, devolve o do HTML.
     $limpo = ($dados.Cliente -replace '[^\p{L}\p{Nd} ._-]', ' ' -replace '\s+', ' ').Trim()
-    $base  = Join-Path $Pasta ("Inventario $limpo".Trim())
+    # Cada documento é um arquivo novo: "Inventario CLIENTE - 22-12-2026 - 1", depois "- 2"... A contagem recomeça a cada dia.
+    [void](New-Item -ItemType Directory -Force $PastaPdfs)
+    $nome  = "$("Inventario $limpo".Trim()) - $(Get-Date -Format 'dd-MM-yyyy') - "
+    $maior = (Get-ChildItem -LiteralPath $PastaPdfs -File | ForEach-Object { if ($_.BaseName -match "^$([regex]::Escape($nome))(\d+)$") { [int]$Matches[1] } } | Measure-Object -Maximum).Maximum
+    $base  = Join-Path $PastaPdfs "$nome$($maior + 1)"
     $temp  = Join-Path ([IO.Path]::GetTempPath()) ('inventario_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $temp | Out-Null
     try {
@@ -367,8 +372,8 @@ function Gerar-Documento($dados) {
             for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $pdf); $i++) { Start-Sleep -Milliseconds 250 }
         }
         if (Test-Path -LiteralPath $pdf) { $origem = $pdf; $destino = "$base.pdf" } else { $origem = $html; $destino = "$base.html" }
-        try { Copy-Item -LiteralPath $origem -Destination $destino -Force -ErrorAction Stop }
-        catch { throw "Não consegui gravar `"$destino`". Se o documento estiver aberto, feche e tente de novo." }
+        try { [IO.File]::Copy($origem, $destino, $false) }   # $false: nunca escreve por cima de um documento já gerado
+        catch { throw "Não consegui gravar `"$destino`". Confira se há espaço e permissão na pasta pdfs e tente de novo." }
         $destino
     } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
 }
