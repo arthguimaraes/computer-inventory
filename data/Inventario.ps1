@@ -1,16 +1,16 @@
 ﻿# Inventário de computadores - lê o hardware do PC, guarda as fichas e gera o PDF para o cliente.
-# Requer Windows 10 ou 11 (PowerShell 5.1). Os dados ficam em dados.json, na mesma pasta deste arquivo.
+# Requer Windows 10 ou 11 (PowerShell 5.1). Cada cliente tem uma pasta ao lado deste arquivo, com o dados.json e as cópias dele.
 param([switch]$SemJanela)
 
 $ErrorActionPreference = 'Stop'
 $Pasta        = $PSScriptRoot
 $PastaPdfs    = Join-Path (Split-Path $Pasta) 'pdfs'   # fica ao lado da pasta data; é criada se não existir
-$ArquivoDados = Join-Path $Pasta 'dados.json'
+$PastaPlanilhas = Join-Path (Split-Path $Pasta) 'planilhas'
 $ArquivoLogo  = Join-Path $Pasta 'logo.png'   # logo branca com fundo transparente; sem o arquivo, sai só o nome da loja
 $ArquivoProcessadores = Join-Path $Pasta 'processadores.csv'   # lançamento e socket de cada processador; dá para acrescentar linhas
 
 # Listas dos menus: para incluir um nome, acrescente entre aspas simples, separado por vírgula.
-$Clientes = @('CLIENTE EXEMPLO')   # o primeiro é o padrão quando o cliente fica em branco
+$Clientes = @('CLIENTE EXEMPLO')   # o primeiro aparece quando ainda não há nenhum cliente salvo
 $Tecnicos = @('Técnico 1','Técnico 2','Técnico 3')
 $Empresa  = 'TECNOCHECK INFORMÁTICA'
 
@@ -36,6 +36,19 @@ foreach ($k in $Especificacoes.Keys) { if ($k -notin 'Lancamento','Socket') { $O
 
 # ---------------------------------------------------------------- dados
 
+# Cada cliente tem a própria pasta: data\CLIENTE, com dados.json e backups.
+function Pasta-Cliente([string]$nome) {
+    $limpo = ($nome -replace '[\\/:*?"<>|\x00-\x1f]', ' ' -replace '\s+', ' ').Trim(' .')
+    if ($limpo.Length -gt 80) { $limpo = $limpo.Substring(0, 80).Trim(' .') }
+    if (-not $limpo -or $limpo -match '^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)') { $limpo = "_$limpo" }   # nomes que o Windows não aceita
+    Join-Path $Pasta $limpo
+}
+function Usar-Cliente([string]$nome) {
+    $script:Cliente = $nome
+    $script:ArquivoDados = Join-Path (Pasta-Cliente $nome) 'dados.json'
+}
+Usar-Cliente $Clientes[0]
+
 # Um computador por vez mexe no dados.json. Sem isso, dois técnicos salvando juntos pela rede perdem fichas.
 # Quem chega depois espera; a trava é solta sozinha se o programa ou o PC cair.
 $script:Trava = $null
@@ -43,8 +56,10 @@ function Com-Trava([scriptblock]$comTrava) {
     if ($script:Trava) { return (& $comTrava) }   # já está travado por quem chamou
     $limite = (Get-Date).AddSeconds(15)
     while (-not $script:Trava) {
-        try { $script:Trava = [IO.File]::Open("$ArquivoDados.trava", 'OpenOrCreate', 'ReadWrite', 'None') }
-        catch {
+        try {
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($ArquivoDados))
+            $script:Trava = [IO.File]::Open("$ArquivoDados.trava", 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch {
             $falha = $_.Exception.GetBaseException()
             if ($falha -is [UnauthorizedAccessException]) { throw "Sem permissão para gravar em `"$Pasta`". Confira o compartilhamento da pasta na rede." }
             if (($falha.HResult -band 0xFFFF) -notin 32, 33) { throw $falha }   # 32 e 33: arquivo em uso por outro computador
@@ -56,14 +71,20 @@ function Com-Trava([scriptblock]$comTrava) {
 }
 
 function Ler-Dados { Com-Trava {
+    $pastaDele = [IO.Path]::GetDirectoryName($ArquivoDados)
     if (-not (Test-Path -LiteralPath $ArquivoDados)) {
-        return [pscustomobject]@{ Cliente = $Clientes[0]; Computadores = @() }
+        # "Apagar tudo" deixa um arquivo vazio. Se ele não existe e há cópia, sumiu por acidente.
+        $copia = Get-ChildItem -LiteralPath (Join-Path $pastaDele 'backups') -Filter 'dados_*.json' -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^dados_[\d-]{10}$' } | Sort-Object Name | Select-Object -Last 1
+        if (-not $copia) { return [pscustomobject]@{ Cliente = $Cliente; Computadores = @() } }
+        [IO.File]::Copy($copia.FullName, $ArquivoDados)
+        $script:Aviso = "O arquivo de dados de $Cliente tinha sumido. Recuperei a cópia automática de $($copia.LastWriteTime.ToString('dd/MM/yyyy HH:mm')).`n`nConfira a lista. Se a ideia era começar do zero, use `"Apagar tudo`"."
     }
     $texto = [IO.File]::ReadAllText($ArquivoDados, [Text.Encoding]::UTF8)
     $d = $texto | ConvertFrom-Json
-    if ($null -eq $d) { throw "O arquivo dados.json está vazio ou danificado. Existe uma cópia anterior em dados.json.bak." }
+    if ($null -eq $d) { throw "O arquivo dados.json está vazio ou danificado. Há cópias na pasta backups, ao lado dele." }
     [pscustomobject]@{
-        Cliente      = if ([string]::IsNullOrWhiteSpace($d.Cliente)) { $Clientes[0] } else { [string]$d.Cliente }
+        # O nome do arquivo guarda o que a pasta não aceita, como a barra de "S/A". Se alguém renomeou a pasta, vale o nome dela.
+        Cliente      = if ((Pasta-Cliente $d.Cliente) -eq $pastaDele) { [string]$d.Cliente } else { Split-Path -Leaf $pastaDele }
         Computadores = @($d.Computadores | Where-Object { $_ })
     }
 } }
@@ -76,13 +97,55 @@ function Gravar-Dados($dados) {
     $tmp = "$ArquivoDados.tmp"
     [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding $true))
     if (Test-Path -LiteralPath $ArquivoDados) { Copy-Item -LiteralPath $ArquivoDados -Destination "$ArquivoDados.bak" -Force }
-    Move-Item -LiteralPath $tmp -Destination $ArquivoDados -Force
+    # Pela rede, o Windows às vezes ainda segura o arquivo por um instante depois do último uso.
+    for ($vez = 1; ; $vez++) {
+        try { Move-Item -LiteralPath $tmp -Destination $ArquivoDados -Force; break }
+        catch { if ($vez -ge 10) { throw }; Start-Sleep -Milliseconds 100 }
+    }
+    try { Guardar-Copia } catch { $script:Aviso = "Os dados foram salvos, mas a cópia automática falhou: $($_.Exception.GetBaseException().Message)" }
+}
+
+# Uma cópia por dia, sempre com o último estado do dia. Ficam as dos últimos 30 dias em que houve mudança.
+function Guardar-Copia([string]$sufixo) {
+    $copias = Join-Path ([IO.Path]::GetDirectoryName($ArquivoDados)) 'backups'
+    [void][IO.Directory]::CreateDirectory($copias)
+    [IO.File]::Copy($ArquivoDados, (Join-Path $copias "dados_$(Get-Date -Format 'yyyy-MM-dd')$sufixo.json"), $true)
+    Get-ChildItem -LiteralPath $copias -Filter 'dados_*.json' | Where-Object { ($_.BaseName -match '^dados_[\d-]{10}$') -eq (-not $sufixo) } |
+        Sort-Object Name -Descending | Select-Object -Skip 30 | Remove-Item
 }
 
 function Apagar-Dados {
     # Renomeia em vez de excluir: um clique errado não pode custar o inventário do cliente.
     if (Test-Path -LiteralPath $ArquivoDados) {
-        Move-Item -LiteralPath $ArquivoDados -Destination (Join-Path $Pasta "dados_apagados_$(Get-Date -Format 'yyyy-MM-dd_HHmmss').json")
+        Move-Item -LiteralPath $ArquivoDados -Destination (Join-Path ([IO.Path]::GetDirectoryName($ArquivoDados)) "dados_apagados_$(Get-Date -Format 'yyyy-MM-dd_HHmmss').json")
+    }
+    Gravar-Dados ([pscustomobject]@{ Cliente = $Cliente; Computadores = @() })
+}
+
+function Listar-Clientes {
+    foreach ($d in Get-ChildItem -LiteralPath $Pasta -Directory) {
+        # Estas duas valem só dentro desta função: fazem Ler-Dados olhar a pasta da vez.
+        $ArquivoDados = Join-Path $d.FullName 'dados.json'; $Cliente = $d.Name
+        if (-not ((Test-Path -LiteralPath $ArquivoDados) -or (Test-Path -LiteralPath (Join-Path $d.FullName 'backups')))) { continue }
+        $nome = try { (Ler-Dados).Cliente } catch { $d.Name }
+        [pscustomobject]@{ Nome = $nome; Quando = [IO.File]::GetLastWriteTimeUtc($ArquivoDados) }
+    }
+}
+
+# Até a versão anterior havia um dados.json só, direto em data. As fichas dele vão para a pasta do cliente; o original fica guardado lá.
+function Migrar-Dados {
+    $antigo = Join-Path $Pasta 'dados.json'
+    if (-not (Test-Path -LiteralPath $antigo)) { return }
+    $lido = [IO.File]::ReadAllText($antigo, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    if ($null -eq $lido) { throw "O arquivo `"$antigo`" está vazio ou danificado, e as fichas dele não foram trazidas para a pasta do cliente." }
+    Usar-Cliente $(if ([string]::IsNullOrWhiteSpace($lido.Cliente)) { $Clientes[0] } else { [string]$lido.Cliente })
+    Com-Trava {
+        if (-not (Test-Path -LiteralPath $antigo)) { return }   # outro computador já trouxe
+        $dados = Ler-Dados
+        $ids = @($dados.Computadores | ForEach-Object { $_.Id })
+        $dados.Computadores = @($dados.Computadores) + @($lido.Computadores | Where-Object { $_ -and $_.Id -notin $ids })
+        Gravar-Dados $dados
+        Move-Item -LiteralPath $antigo -Destination (Join-Path ([IO.Path]::GetDirectoryName($ArquivoDados)) "dados_da_versao_anterior_$(Get-Date -Format 'yyyy-MM-dd_HHmmss').json")
     }
 }
 
@@ -379,7 +442,7 @@ function Valor($pc, $campo) { "$(V $pc.$campo)$(if (Precisa-Upgrade $campo $pc.$
 function Montar-Documento($dados, [switch]$Assistencia) {
     $titulo = 'Inventário de computadores'
     $campos = [ordered]@{}; foreach ($k in $Especificacoes.Keys) { $campos[$k] = $Especificacoes[$k] }
-    if ($Assistencia) {
+    if (-not $Assistencia) { $campos.Remove('Tecnico') } else {
         $titulo = 'Inventário para uso interno da assistência'
         foreach ($k in $SoAssistencia.Keys) { $campos[$k] = $SoAssistencia[$k] }
     }
@@ -416,9 +479,74 @@ function Montar-Documento($dados, [switch]$Assistencia) {
 "@
 }
 
+# Cada documento é um arquivo novo: "Inventario CLIENTE - 22-12-2026 - 1", depois "- 2"... A contagem recomeça a cada dia.
+# Com a trava, dois computadores gerando juntos não pegam o mesmo número.
+function Guardar-Documento($origem, $pastaDestino, $tipo, $cliente) { Com-Trava {
+    [void](New-Item -ItemType Directory -Force $pastaDestino)
+    $limpo   = ($cliente -replace '[^\p{L}\p{Nd} ._-]', ' ' -replace '\s+', ' ').Trim()
+    $nome    = "$("$tipo $limpo".Trim()) - $(Get-Date -Format 'dd-MM-yyyy') - "
+    $maior   = (Get-ChildItem -LiteralPath $pastaDestino -File | ForEach-Object { if ($_.BaseName -match "^$([regex]::Escape($nome))(\d+)$") { [int]$Matches[1] } } | Measure-Object -Maximum).Maximum
+    $destino = Join-Path $pastaDestino "$nome$($maior + 1)$([IO.Path]::GetExtension($origem))"
+    try { [IO.File]::Copy($origem, $destino, $false) }   # $false: nunca escreve por cima de um documento já gerado
+    catch { throw "Não consegui gravar `"$destino`". Confira se há espaço e permissão na pasta $(Split-Path -Leaf $pastaDestino) e tente de novo." }
+    $destino
+} }
+
+# Um .xlsx é um zip com alguns XML. Montado aqui, não precisa do Excel instalado.
+function Gerar-Planilha($dados) {
+    $campos = [ordered]@{ OS = 'OS'; Computador = 'Computador'; Setor = 'Setor' }
+    foreach ($k in $Especificacoes.Keys) { if ($k -ne 'Tecnico') { $campos[$k] = $Especificacoes[$k] } }
+    $campos.Upgrade = 'Upgrade recomendado'; $campos.Observacoes = 'Observações e Serviços realizados'
+    $larguras = @{}; foreach ($k in $campos.Keys) { $larguras[$k] = $campos[$k].Length }
+    $celula = { param($valor, $estilo)
+        if ($valor -match '^(?:0|[1-9]\d{0,14})$') { return "<c s=`"$estilo`"><v>$valor</v></c>" }
+        $texto = [Security.SecurityElement]::Escape(($valor -replace '\r\n?', "`n" -replace '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]', ''))
+        "<c s=`"$estilo`" t=`"inlineStr`"><is><t xml:space=`"preserve`">$texto</t></is></c>"
+    }
+    $pcs = @(Ordenar-Computadores $dados.Computadores)
+    $linhas = foreach ($p in $pcs) {
+        $altura = 1
+        $celulas = foreach ($k in $campos.Keys) {
+            $valor = if ($k -eq 'Upgrade') { @('Memoria','Armazenamento','Windows' | Where-Object { Precisa-Upgrade $_ $p.$_ } | ForEach-Object { $Especificacoes[$_] }) -join ', ' } else { [string]$p.$k }
+            $quebras = 0
+            foreach ($trecho in $valor -split "`n") {
+                if ($trecho.Length -gt $larguras[$k]) { $larguras[$k] = $trecho.Length }
+                $quebras += [math]::Max(1, [math]::Ceiling($trecho.Length / 44))   # a coluna para de crescer em 48; daí em diante o texto quebra
+            }
+            if ($quebras -gt $altura) { $altura = $quebras }
+            & $celula $valor $(if ($k -eq 'Upgrade') { 3 } else { 2 })
+        }
+        "<row ht=`"$([math]::Min(400, 18 * $altura + 6))`" customHeight=`"1`">$($celulas -join '')</row>"
+    }
+    $i = 0; $colunas = foreach ($k in $campos.Keys) { $i++; "<col min=`"$i`" max=`"$i`" width=`"$([math]::Min(48, $larguras[$k] + 5))`" customWidth=`"1`"/>" }
+    $area = "A1:$([char](64 + $campos.Count))$($pcs.Count + 1)"
+    $xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    $ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'; $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'; $pac = 'http://schemas.openxmlformats.org/package/2006'
+    $tipo = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
+    $partes = [ordered]@{
+        '[Content_Types].xml' = "<Types xmlns=`"$pac/content-types`"><Default Extension=`"rels`" ContentType=`"application/vnd.openxmlformats-package.relationships+xml`"/><Default Extension=`"xml`" ContentType=`"application/xml`"/><Override PartName=`"/xl/workbook.xml`" ContentType=`"$tipo.sheet.main+xml`"/><Override PartName=`"/xl/worksheets/sheet1.xml`" ContentType=`"$tipo.worksheet+xml`"/><Override PartName=`"/xl/styles.xml`" ContentType=`"$tipo.styles+xml`"/></Types>"
+        '_rels/.rels' = "<Relationships xmlns=`"$pac/relationships`"><Relationship Id=`"rId1`" Type=`"$rel/officeDocument`" Target=`"xl/workbook.xml`"/></Relationships>"
+        'xl/workbook.xml' = "<workbook xmlns=`"$ns`" xmlns:r=`"$rel`"><sheets><sheet name=`"Inventário`" sheetId=`"1`" r:id=`"rId1`"/></sheets></workbook>"
+        'xl/_rels/workbook.xml.rels' = "<Relationships xmlns=`"$pac/relationships`"><Relationship Id=`"rId1`" Type=`"$rel/worksheet`" Target=`"worksheets/sheet1.xml`"/><Relationship Id=`"rId2`" Type=`"$rel/styles`" Target=`"styles.xml`"/></Relationships>"
+        'xl/styles.xml' = "<styleSheet xmlns=`"$ns`"><fonts count=`"3`"><font><sz val=`"11`"/><name val=`"Segoe UI`"/></font><font><b/><sz val=`"11`"/><color rgb=`"FFFFFFFF`"/><name val=`"Segoe UI`"/></font><font><b/><sz val=`"11`"/><color rgb=`"FF1F6AE0`"/><name val=`"Segoe UI`"/></font></fonts><fills count=`"3`"><fill><patternFill patternType=`"none`"/></fill><fill><patternFill patternType=`"gray125`"/></fill><fill><patternFill patternType=`"solid`"><fgColor rgb=`"FF000000`"/></patternFill></fill></fills><borders count=`"2`"><border/><border><left/><right/><top/><bottom style=`"thin`"><color rgb=`"FFD5D9DD`"/></bottom></border></borders><cellStyleXfs count=`"1`"><xf/></cellStyleXfs><cellXfs count=`"4`"><xf/><xf fontId=`"1`" fillId=`"2`" applyFont=`"1`" applyFill=`"1`" applyAlignment=`"1`"><alignment horizontal=`"left`" vertical=`"center`"/></xf><xf borderId=`"1`" applyBorder=`"1`" applyAlignment=`"1`"><alignment horizontal=`"left`" vertical=`"center`" wrapText=`"1`"/></xf><xf fontId=`"2`" borderId=`"1`" applyFont=`"1`" applyBorder=`"1`" applyAlignment=`"1`"><alignment horizontal=`"left`" vertical=`"center`" wrapText=`"1`"/></xf></cellXfs></styleSheet>"
+        'xl/worksheets/sheet1.xml' = "<worksheet xmlns=`"$ns`"><sheetViews><sheetView showGridLines=`"0`" workbookViewId=`"0`"><pane ySplit=`"1`" topLeftCell=`"A2`" activePane=`"bottomLeft`" state=`"frozen`"/></sheetView></sheetViews><cols>$($colunas -join '')</cols><sheetData><row ht=`"24`" customHeight=`"1`">$(@($campos.Values | ForEach-Object { & $celula $_ 1 }) -join '')</row>$($linhas -join '')</sheetData><autoFilter ref=`"$area`"/><pageSetup paperSize=`"9`" orientation=`"landscape`"/></worksheet>"
+    }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $temp = Join-Path ([IO.Path]::GetTempPath()) "inventario_$([guid]::NewGuid().ToString('N')).xlsx"
+    try {
+        $zip = [IO.Compression.ZipFile]::Open($temp, 'Create')
+        try {
+            foreach ($nomeParte in $partes.Keys) {
+                $saida = New-Object IO.StreamWriter $zip.CreateEntry($nomeParte).Open()
+                try { $saida.Write($xml + $partes[$nomeParte]) } finally { $saida.Dispose() }
+            }
+        } finally { $zip.Dispose() }
+        Guardar-Documento $temp $PastaPlanilhas 'Inventario' $dados.Cliente
+    } finally { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+}
+
 function Gerar-Documento($dados, [switch]$Assistencia) {
     # Devolve o caminho do PDF; se não houver Edge/Chrome utilizável, devolve o do HTML.
-    $limpo = ($dados.Cliente -replace '[^\p{L}\p{Nd} ._-]', ' ' -replace '\s+', ' ').Trim()
     $temp  = Join-Path ([IO.Path]::GetTempPath()) ('inventario_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $temp | Out-Null
     try {
@@ -436,17 +564,7 @@ function Gerar-Documento($dados, [switch]$Assistencia) {
             for ($i = 0; $i -lt 20 -and -not (Test-Path -LiteralPath $pdf); $i++) { Start-Sleep -Milliseconds 250 }
         }
         $origem = if (Test-Path -LiteralPath $pdf) { $pdf } else { $html }
-        # Cada documento é um arquivo novo: "Inventario CLIENTE - 22-12-2026 - 1", depois "- 2"... A contagem recomeça a cada dia.
-        # Com a trava, dois computadores gerando juntos não pegam o mesmo número.
-        Com-Trava {
-            [void](New-Item -ItemType Directory -Force $PastaPdfs)
-            $nome    = "$("$(if ($Assistencia) { 'Assistencia' } else { 'Inventario' }) $limpo".Trim()) - $(Get-Date -Format 'dd-MM-yyyy') - "
-            $maior   = (Get-ChildItem -LiteralPath $PastaPdfs -File | ForEach-Object { if ($_.BaseName -match "^$([regex]::Escape($nome))(\d+)$") { [int]$Matches[1] } } | Measure-Object -Maximum).Maximum
-            $destino = Join-Path $PastaPdfs "$nome$($maior + 1)$([IO.Path]::GetExtension($origem))"
-            try { [IO.File]::Copy($origem, $destino, $false) }   # $false: nunca escreve por cima de um documento já gerado
-            catch { throw "Não consegui gravar `"$destino`". Confira se há espaço e permissão na pasta pdfs e tente de novo." }
-            $destino
-        }
+        Guardar-Documento $origem $PastaPdfs $(if ($Assistencia) { 'Assistencia' } else { 'Inventario' }) $dados.Cliente
     } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -794,7 +912,10 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
           <Button x:Name="BtnPDFAssistencia" DockPanel.Dock="Right" Content="Gerar PDF da assistência" ToolTip="Inclui marca e modelo, número de série e número do clone" Margin="12,0,8,0"/>
           <TextBlock x:Name="Total" Style="{StaticResource Titulo}" FontSize="22" TextTrimming="CharacterEllipsis"/>
         </DockPanel>
-        <Button x:Name="BtnExcluir" DockPanel.Dock="Bottom" Style="{StaticResource Perigo}" Content="Excluir selecionado" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" LastChildFill="False">
+          <Button x:Name="BtnExcluir" Style="{StaticResource Perigo}" Content="Excluir selecionado"/>
+          <Button x:Name="BtnExcel" DockPanel.Dock="Right" Content="Gerar Excel do cliente" FontSize="11" Padding="9,3" Margin="0" VerticalAlignment="Bottom"/>
+        </DockPanel>
         <Grid>
           <DataGrid x:Name="Lista" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column" CanUserResizeRows="False"
                     GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#33383E" Background="Transparent" BorderThickness="0" MinRowHeight="36">
@@ -827,7 +948,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
           </StackPanel>
         </Grid>
       </DockPanel>
-      <Border x:Name="Toast" Grid.ColumnSpan="3" HorizontalAlignment="Right" VerticalAlignment="Bottom" IsHitTestVisible="False" Opacity="0" MaxWidth="420"
+      <Border x:Name="Toast" Grid.ColumnSpan="3" HorizontalAlignment="Right" VerticalAlignment="Bottom" IsHitTestVisible="False" Opacity="0" MaxWidth="420" Margin="0,0,0,40"
               Background="#33383E" BorderBrush="{StaticResource Foco}" BorderThickness="1" CornerRadius="6" Padding="14,12,20,12">
         <Border.RenderTransform><TranslateTransform Y="16"/></Border.RenderTransform>
         <Border.Effect><DropShadowEffect BlurRadius="18" ShadowDepth="4" Direction="270" Opacity="0.5"/></Border.Effect>
@@ -872,7 +993,7 @@ $janela = Abrir-Xaml $xaml
 $janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
-foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
+foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
                'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
@@ -911,24 +1032,31 @@ function Mostrar-Ocupado($texto) {
     $janela.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::Background)
 }
 
+$Linhas = New-Object 'Collections.ObjectModel.ObservableCollection[object]'   # a mesma coleção sempre, para não perder a ordenação escolhida
+$ui.Lista.ItemsSource = $Linhas
+function Marca-Arquivo { "$ArquivoDados|$([IO.File]::GetLastWriteTimeUtc($ArquivoDados).Ticks)" }
+
 function Atualizar-Lista {
-    $dados = Ler-Dados
+    $dados = Com-Trava { Ler-Dados; $script:MarcaLida = Marca-Arquivo }
     $script:Atualizando = $true
     try {
-        $linhas = foreach ($p in (Ordenar-Computadores $dados.Computadores)) {
+        $novas = foreach ($p in (Ordenar-Computadores $dados.Computadores)) {
             $trocar = @('Memoria','Armazenamento','Windows' | Where-Object { Precisa-Upgrade $_ $p.$_ } | ForEach-Object { "$($Especificacoes[$_]): $($p.$_)" })
             [pscustomobject]@{ Marca = $(if ($trocar) { '  !' }); Upgrade = $(if ($trocar) { "Upgrade recomendado`n$($trocar -join "`n")" }); Id = $p.Id; OS = $p.OS; Computador = $p.Computador; Setor = $p.Setor; Processador = $p.Processador; Memoria = $p.Memoria; Armazenamento = $p.Armazenamento; Tecnico = $p.Tecnico }
         }
-        $ui.Lista.ItemsSource = @($linhas | Where-Object { $_ })
+        $Linhas.Clear(); foreach ($l in $novas) { $Linhas.Add($l) }
+        if ($script:IdEditando) { $ui.Lista.SelectedItem = $Linhas | Where-Object { $_.Id -eq $script:IdEditando } | Select-Object -First 1 }
         $ui.Total.Text = "$(Plural $dados.Computadores.Count) no inventário"
         $sugestoes = @{ Setor = @(); Tecnico = $Tecnicos; Fonte = @('ATX 200W','ATX 350W','ATX 500W'); Gabinete = @('Básico','Notebook')
                          Windows = @('Windows 11 Pro','Windows 11 Home','Windows 10 Pro','Windows 10 Home') }
         foreach ($c in $sugestoes.Keys) {
+            if ($ui[$c].IsKeyboardFocusWithin) { continue }   # não mexe no campo em que a pessoa está digitando
             $texto = $ui[$c].Text
             $ui[$c].ItemsSource = @(@($dados.Computadores | ForEach-Object { $_.$c }) + $sugestoes[$c] | Where-Object { $_ } | Sort-Object -Unique)
             $ui[$c].Text = $texto
         }
     } finally { $script:Atualizando = $false }
+    if ($script:Aviso) { $texto = $script:Aviso; $script:Aviso = $null; Avisar $texto }
 }
 
 # Lançamento e socket acompanham o processador: se ele muda, os dois mudam junto (ou ficam em branco, se não estiver na tabela).
@@ -949,10 +1077,63 @@ function Limpar-Ficha {
     $script:Atualizando = $true; $ui.Lista.SelectedItem = $null; $script:Atualizando = $false
 }
 
-function Gravar-Cabecalho($dados) {
-    if (-not $ui.Cliente.Text.Trim()) { $ui.Cliente.Text = $Clientes[0] }
-    $dados.Cliente = $ui.Cliente.Text.Trim()
+# Passa a usar o cliente escrito no campo; se for novo, cria a pasta dele. Devolve $false se a pessoa desistiu.
+function Trocar-Cliente {
+    if ($script:Trocando) { return $false }
+    $nome = ($ui.Cliente.Text -replace '\s+', ' ').Trim()
+    if (-not $nome -or (Pasta-Cliente $nome) -eq (Pasta-Cliente $Cliente)) { $ui.Cliente.Text = $Cliente; return $true }
+    $script:Trocando = $true
+    try {
+        $arquivo = Join-Path (Pasta-Cliente $nome) 'dados.json'
+        $novo = -not ((Test-Path -LiteralPath $arquivo) -or (Test-Path -LiteralPath (Join-Path (Pasta-Cliente $nome) 'backups')))
+        if ($novo -and (Perguntar "Criar um inventário novo para $nome?`n`nAs fichas de $Cliente continuam guardadas.") -ne 'Yes') { $ui.Cliente.Text = $Cliente; return $false }
+        if ($script:IdEditando -and (Perguntar "Você está editando $($ui.Computador.Text), de $Cliente. Trocar de cliente descarta o que não foi salvo nessa ficha. Trocar mesmo assim?") -ne 'Yes') { $ui.Cliente.Text = $Cliente; return $false }
+        $anterior = $Cliente
+        try {
+            Usar-Cliente $nome
+            Com-Trava {
+                $dados = Ler-Dados
+                if (-not (Test-Path -LiteralPath $ArquivoDados)) { Gravar-Dados $dados }
+                [IO.File]::SetLastWriteTimeUtc($ArquivoDados, [DateTime]::UtcNow)   # o próximo computador já abre neste cliente
+                $script:Cliente = $dados.Cliente
+            }
+        } catch { Usar-Cliente $anterior; $ui.Cliente.Text = $anterior; throw }
+        $vigia.Arquivo = $ArquivoDados
+        if ($script:IdEditando) { Limpar-Ficha }
+        $ui.Cliente.ItemsSource = @(@($ui.Cliente.ItemsSource) + $Cliente | Sort-Object -Unique)
+        $ui.Cliente.Text = $Cliente
+        Atualizar-Lista
+        $ui.Status.Text = "Inventário de $Cliente aberto."
+        $true
+    } finally { $script:Trocando = $false }
 }
+# Depois do evento terminar: abrir uma pergunta no meio da troca de foco confunde o Windows.
+function Agendar-Troca { [void]$janela.Dispatcher.BeginInvoke([Action]{ Tentar { [void](Trocar-Cliente) } }) }
+$ui.Cliente.Add_DropDownClosed({ if ($this.Items.Contains($this.Text)) { Agendar-Troca } })
+$ui.Cliente.Add_LostFocus({ if (-not $this.IsDropDownOpen -and -not $this.IsKeyboardFocusWithin) { Agendar-Troca } })
+$ui.Cliente.Add_PreviewKeyDown({ if ($args[1].Key -eq 'Return') { $this.IsDropDownOpen = $false; Agendar-Troca } })
+
+# Lista sempre em dia: um olheiro em segundo plano vê se outro computador mudou o arquivo. Se a rede cair, é ele que fica esperando, não a janela.
+$vigia = [hashtable]::Synchronized(@{ Arquivo = $ArquivoDados; Marca = ''; Ligado = $true })
+$olheiro = [PowerShell]::Create().AddScript({
+    param($vigia)
+    while ($vigia.Ligado) {
+        $arquivo = $vigia.Arquivo
+        # Sem a pasta, é a rede que caiu, não o inventário que foi apagado.
+        if ([IO.Directory]::Exists([IO.Path]::GetDirectoryName($arquivo))) { $vigia.Marca = "$arquivo|$([IO.File]::GetLastWriteTimeUtc($arquivo).Ticks)" }
+        Start-Sleep -Seconds 2
+    }
+}).AddArgument($vigia)
+$atualizador = New-Object Windows.Threading.DispatcherTimer
+$atualizador.Interval = [TimeSpan]::FromSeconds(1)
+$atualizador.Add_Tick({
+    $marca = $vigia.Marca
+    if ($marca -eq $script:MarcaVista -or $script:Trava -or $script:Trocando -or -not $marca.StartsWith("$ArquivoDados|")) { return }
+    foreach ($n in 'Setor','Tecnico','Fonte','Gabinete','Windows') { if ($ui[$n].IsDropDownOpen) { return } }
+    $script:MarcaVista = $marca
+    if ($marca -eq $script:MarcaLida) { return }
+    try { Atualizar-Lista } catch { $ui.Status.Text = "Não consegui atualizar a lista: $($_.Exception.GetBaseException().Message)" }
+})
 
 $ui.BarraMinimizar.Add_Click({ $janela.WindowState = 'Minimized' })
 $ui.BarraMaximizar.Add_Click({ $janela.WindowState = if ($janela.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' } })
@@ -991,7 +1172,7 @@ $janela.Add_PreviewMouseLeftButtonUp({
 # A leitura roda em segundo plano, para a janela não travar e a animação do botão aparecer.
 # Enquanto isso a ficha não pode ser salva nem trocada, senão o hardware cairia na ficha de outro computador.
 function Travar-Janela([bool]$travar) {
-    foreach ($n in 'BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcluir','BtnApagarTudo','Lista') { $ui[$n].IsEnabled = -not $travar }
+    foreach ($n in 'Cliente','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','Lista') { $ui[$n].IsEnabled = -not $travar }
 }
 
 $ui.BtnLer.Add_Click({ Tentar {
@@ -1031,6 +1212,8 @@ $relogio.Add_Tick({
 $ui.BtnNovo.Add_Click({ Tentar { Limpar-Ficha } })
 
 $ui.BtnSalvar.Add_Click({ Tentar {
+    $editava = $script:IdEditando
+    if (-not (Trocar-Cliente) -or $editava -ne $script:IdEditando) { return }   # a troca limpou a ficha que estava sendo editada
     Completar-Processador
     $ficha = [ordered]@{ Id = $script:IdEditando }
     foreach ($c in $Campos) { $ficha[$c] = Padronizar $c $ui[$c].Text }
@@ -1062,7 +1245,6 @@ $ui.BtnSalvar.Add_Click({ Tentar {
         if ($mesmaOS -and "os $($mesmaOS.Id)" -notin $confirmado) { return @{ Chave = "os $($mesmaOS.Id)"; Texto = "A OS $($ficha.OS) já está em $($mesmaOS.Computador) ($($mesmaOS.Setor)). Salvar assim mesmo?" } }
         if (-not $ficha.Id) { $ficha.Id = [guid]::NewGuid().ToString() }
         $dados.Computadores = @($outros) + [pscustomobject]$ficha
-        Gravar-Cabecalho $dados
         Gravar-Dados $dados
     }) {
         if ((Perguntar $duvida.Texto) -ne 'Yes') { return }
@@ -1115,6 +1297,7 @@ $ui.BtnExcluir.Add_Click({ Tentar {
     if ((Perguntar "Excluir $($sel.Computador) ($($sel.Setor), OS $($sel.OS)) do inventário?") -ne 'Yes') { return }
     Com-Trava {
         $dados = Ler-Dados
+        Guardar-Copia "_antes_de_excluir_$(Get-Date -Format 'HHmmss')"
         $dados.Computadores = @($dados.Computadores | Where-Object { $_.Id -ne $sel.Id })
         Gravar-Dados $dados
     }
@@ -1124,17 +1307,18 @@ $ui.BtnExcluir.Add_Click({ Tentar {
 } })
 
 $ui.BtnApagarTudo.Add_Click({ Tentar {
-    $texto = "Apagar TODOS os dados: as fichas de todos os computadores e o nome do cliente?`n`nO arquivo atual fica guardado na pasta, com o nome dados_apagados e a data."
+    $texto = "Apagar TODAS as fichas de $Cliente?`n`nOs outros clientes não mudam. O arquivo atual fica guardado na pasta do cliente, com o nome dados_apagados e a data."
     # 'No' é o botão padrão: um Enter sem querer não apaga nada.
     if ((Perguntar $texto -padrao 'No') -ne 'Yes') { return }
     Com-Trava { Apagar-Dados }
-    $ui.Cliente.Text = $Clientes[0]
+    $ui.Cliente.Text = $Cliente
     Limpar-Ficha
     Atualizar-Lista
-    $ui.Status.Text = 'Todos os dados foram apagados.'
+    $ui.Status.Text = "Todas as fichas de $Cliente foram apagadas."
 } })
 
-function Gerar-Pdf([switch]$Assistencia) { Tentar {
+function Gerar-Saida([switch]$Assistencia, [switch]$Excel) { Tentar {
+    if (-not (Trocar-Cliente)) { return }
     $dados = Ler-Dados
     if (-not $dados.Computadores.Count) { Avisar 'Nenhum computador salvo ainda.'; return }
     $incompletos = @(Ordenar-Computadores $dados.Computadores | Where-Object { @(Listar-Faltando $_).Count })
@@ -1142,29 +1326,33 @@ function Gerar-Pdf([switch]$Assistencia) { Tentar {
         $nomes = ($incompletos | Select-Object -First 10 | ForEach-Object { "$($_.Computador) ($($_.Setor)): $(@(Listar-Faltando $_) -join ', ')" }) -join "`n"
         if ((Perguntar "Há $($incompletos.Count) ficha(s) incompleta(s), que sairão como `"Não informado`":`n`n$nomes`n`nGerar assim mesmo?") -ne 'Yes') { return }
     }
-    $dados = Com-Trava { $lidos = Ler-Dados; Gravar-Cabecalho $lidos; Gravar-Dados $lidos; $lidos }   # relê: a pergunta acima pode ter demorado
+    $dados = Ler-Dados   # relê: a pergunta acima pode ter demorado
     Mostrar-Ocupado 'Gerando o documento...'
+    if ($Excel) {
+        $arquivo = Gerar-Planilha $dados
+        $ui.Status.Text = "Planilha gerada: $arquivo"
+        try { Start-Process -FilePath $arquivo } catch { Start-Process explorer.exe "/select,`"$arquivo`"" }   # sem Excel neste PC, mostra o arquivo na pasta
+        return
+    }
     $arquivo = Gerar-Documento $dados -Assistencia:$Assistencia
     if ($arquivo -like '*.pdf') { $ui.Status.Text = "Documento gerado: $arquivo" }
     else { $ui.Status.Text = 'Não encontrei o Edge para gerar o PDF. Abri a versão web: use Ctrl+P e "Salvar como PDF".' }
     Start-Process -FilePath $arquivo
 } }
-$ui.BtnPDF.Add_Click({ Gerar-Pdf })
-$ui.BtnPDFAssistencia.Add_Click({ Gerar-Pdf -Assistencia })
+$ui.BtnPDF.Add_Click({ Gerar-Saida })
+$ui.BtnPDFAssistencia.Add_Click({ Gerar-Saida -Assistencia })
+$ui.BtnExcel.Add_Click({ Gerar-Saida -Excel })
 
-$janela.Add_Closing({
-    try {
-        Com-Trava {
-            $dados = Ler-Dados
-            if ($dados.Cliente -ne $ui.Cliente.Text.Trim()) { Gravar-Cabecalho $dados; Gravar-Dados $dados }
-        }
-    } catch { }
-})
+$janela.Add_Closing({ $vigia.Ligado = $false; $atualizador.Stop() })
 
+Tentar { Migrar-Dados }
 Tentar {
-    $inicio = Ler-Dados
-    $ui.Cliente.ItemsSource = @($Clientes + $inicio.Cliente | Sort-Object -Unique)
-    $ui.Cliente.Text = $inicio.Cliente
+    # Abre no último cliente usado, em qualquer computador que use esta pasta.
+    $existentes = @(Listar-Clientes)
+    if ($existentes) { Usar-Cliente ($existentes | Sort-Object Quando | Select-Object -Last 1).Nome }
+    $ui.Cliente.ItemsSource = @($Clientes + $existentes.Nome + $Cliente | Where-Object { $_ } | Sort-Object -Unique)
+    $ui.Cliente.Text = $Cliente
+    $vigia.Arquivo = $ArquivoDados
     $ui.Empresa.Text = $Empresa
     if (Test-Path -LiteralPath $ArquivoLogo) {
         # Lê para a memória, para não prender o arquivo do pendrive.
@@ -1177,4 +1365,6 @@ Tentar {
     Atualizar-Lista
     $ui.Status.Text = 'Abra este programa em cada computador do cliente e clique em "Ler este computador".'
 }
+[void]$olheiro.BeginInvoke()
+$atualizador.Start()
 [void]$janela.ShowDialog()

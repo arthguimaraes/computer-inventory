@@ -18,10 +18,12 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 - **Required fields:** a computer is only saved when all the mandatory fields are filled in. Processor release, socket, clone number, model, serial number and notes are optional.
 - **Notes and services:** free text with paragraphs, printed in the PDF.
 - **PDF report:** computers grouped by department, with the shop's logo. Each report is a new file in the `pdfs` folder, with the client, the date and the number of the day, such as `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
-- **Service PDF:** a second report for the shop only, which adds brand and model, serial number and clone number. It is saved as `Assistencia ...` in the same folder.
+- **Service PDF:** a second report for the shop only, which adds the technician, brand and model, serial number and clone number. It is saved as `Assistencia ...` in the same folder.
+- **Client spreadsheet:** the same information as the client PDF in an `.xlsx` file, saved in the `planilhas` folder. Excel is not needed to create it.
+- **One folder per client:** typing a new client name creates a folder for it inside `data`. The client menu switches between them, and the app opens on the last one used.
 - **Upgrade marks:** a blue exclamation mark in the list and in the PDFs points out less than 8 GB of RAM, a hard drive without an SSD, and Windows 10 or older.
-- **Shared folder:** several computers can use the same network folder. Saves wait for each other, and the app warns when a record was changed on another computer while it was open.
-- **Safer data:** every save keeps a backup of the previous version, and "Apagar tudo" (delete all) renames the data file instead of erasing it.
+- **Shared folder:** several computers can use the same network folder. Saves wait for each other, the list refreshes by itself, and the app warns when a record was changed on another computer while it was open.
+- **Safer data:** each client has a daily backup, kept for the last 30 days with changes. If the data file disappears, the app restores the latest backup and says so. "Apagar tudo" (delete all) renames the data file instead of erasing it. These backups live in the same folder, so copy the `data` folder somewhere else from time to time.
 
 ### Requirements
 
@@ -57,7 +59,7 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 | `data/processadores.csv` | Release quarter and socket of each processor |
 | `data/Testar-Nomes.ps1` | Tests the name completion, the processor lookup, the upgrade rules and the model reading |
 
-The records are stored in `data/dados.json`, and the reports in the `pdfs` folder, which is created with the first report. That file and the generated reports hold client data, so `.gitignore` keeps them out of the repository.
+The records are stored in `data/CLIENT/dados.json`, and the reports in the `pdfs` folder, which is created with the first report. That file and the generated reports hold client data, so `.gitignore` keeps them out of the repository.
 
 ### Tests
 
@@ -67,7 +69,6 @@ powershell -ExecutionPolicy RemoteSigned -File .\data\Testar-Nomes.ps1
 
 ### Known limitations
 
-- Each folder holds the inventory of one client.
 - On a network share, open the folder by the server name (`\\SERVER\folder`). When opened by IP address, Windows may treat the script as coming from the internet and block it.
 - Without the graphics driver installed, the graphics card must be typed by hand.
 - The processor table does not cover older AMD models (Phenom, Athlon II) or AMD A and E series notebooks.
@@ -92,10 +93,12 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 - **Campos obrigatórios:** o computador só é salvo com todos os campos obrigatórios preenchidos. Lançamento do processador, socket, número do clone, modelo, número de série e observações são opcionais.
 - **Observações e serviços realizados:** texto livre com parágrafos, que sai no PDF.
 - **Documento em PDF:** computadores agrupados por setor, com a logo da loja. Cada documento é um arquivo novo na pasta `pdfs`, com o cliente, a data e o número do dia, como `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
-- **PDF da assistência:** um segundo documento, só para a loja, com marca e modelo, número de série e número do clone. Ele é salvo como `Assistencia ...` na mesma pasta.
+- **PDF da assistência:** um segundo documento, só para a loja, com o técnico, marca e modelo, número de série e número do clone. Ele é salvo como `Assistencia ...` na mesma pasta.
+- **Planilha do cliente:** as mesmas informações do PDF do cliente em um arquivo `.xlsx`, salvo na pasta `planilhas`. Não precisa do Excel para gerar.
+- **Uma pasta por cliente:** escrever um cliente novo cria a pasta dele dentro de `data`. O menu Cliente troca de um para outro, e o programa abre no último usado.
 - **Marcas de upgrade:** um ponto de exclamação azul na lista e nos PDFs aponta menos de 8 GB de memória, HD sem SSD e Windows 10 ou mais antigo.
-- **Pasta compartilhada:** vários computadores podem usar a mesma pasta de rede. As gravações esperam umas pelas outras, e o programa avisa quando uma ficha foi alterada em outro computador enquanto estava aberta.
-- **Dados mais seguros:** cada gravação guarda uma cópia da versão anterior, e "Apagar tudo" renomeia o arquivo de dados em vez de excluí-lo.
+- **Pasta compartilhada:** vários computadores podem usar a mesma pasta de rede. As gravações esperam umas pelas outras, a lista se atualiza sozinha, e o programa avisa quando uma ficha foi alterada em outro computador enquanto estava aberta.
+- **Dados mais seguros:** cada cliente tem um backup por dia, guardado pelos últimos 30 dias com mudança. Se o arquivo de dados sumir, o programa recupera o backup mais recente e avisa. "Apagar tudo" renomeia o arquivo em vez de excluí-lo. Esses backups ficam na mesma pasta, então copie a pasta `data` para outro lugar de vez em quando.
 
 ### Requisitos
 
@@ -131,7 +134,7 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 | `data/processadores.csv` | Trimestre de lançamento e socket de cada processador |
 | `data/Testar-Nomes.ps1` | Testa os nomes completados, a busca do processador, as regras de upgrade e a leitura do modelo |
 
-As fichas ficam no `data/dados.json`, e os documentos, na pasta `pdfs`, criada junto com o primeiro documento. Esse arquivo e os documentos gerados têm dados do cliente, por isso o `.gitignore` os mantém fora do repositório.
+As fichas ficam em `data/CLIENTE/dados.json`, e os documentos, na pasta `pdfs`, criada junto com o primeiro documento. Esse arquivo e os documentos gerados têm dados do cliente, por isso o `.gitignore` os mantém fora do repositório.
 
 ### Testes
 
@@ -141,7 +144,6 @@ powershell -ExecutionPolicy RemoteSigned -File .\data\Testar-Nomes.ps1
 
 ### Limitações conhecidas
 
-- Cada pasta guarda o inventário de um cliente só.
 - Em pasta de rede, abra pelo nome do servidor (`\\SERVIDOR\pasta`). Pelo endereço IP, o Windows pode tratar o script como vindo da internet e bloquear.
 - Sem o driver de vídeo instalado, a placa de vídeo precisa ser digitada à mão.
 - A tabela de processadores não cobre modelos AMD mais antigos (Phenom, Athlon II) nem notebooks AMD das séries A e E.
