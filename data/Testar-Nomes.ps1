@@ -153,5 +153,49 @@ foreach ($caso in $consultas) {
     $achado = Buscar-Processador $digitado
     if ([string]$achado.Lancamento -cne $lancamento -or [string]$achado.Socket -cne $socket) { $erros++; "ERRO $digitado | saiu: $($achado.Lancamento), $($achado.Socket) | esperado: $lancamento, $socket" }
 }
-"$($casos.Count + $consultas.Count) casos, $erros erros"
+
+# Marcas de upgrade no PDF: campo | valor | sim ou não
+$upgrades = @'
+Memoria | 4GB DDR3 | sim
+Memoria | 2x2GB DDR3 | sim
+Memoria | 512MB DDR2 | sim
+Memoria | 8GB DDR4 | não
+Memoria | 2x4GB DDR3 | não
+Memoria | 4GB + 4GB DDR4 | não
+Memoria | DDR4 | não
+Armazenamento | HDD 1TB | sim
+Armazenamento | 2x HDD 500GB | sim
+Armazenamento | SSD 240GB + HDD 1TB | não
+Armazenamento | SSD NVMe 256GB | não
+Armazenamento | Disco 1TB | não
+Windows | Windows 10 Pro | sim
+Windows | Windows 8.1 | sim
+Windows | Windows 11 Home | não
+Processador | Intel Core i3-3220 | não
+'@ -split '\r?\n'
+foreach ($caso in $upgrades) {
+    $campo, $valor, $esperado = $caso -split '\s*\|\s*'
+    $saiu = if (Precisa-Upgrade $campo $valor) { 'sim' } else { 'não' }
+    if ($saiu -ne $esperado) { $erros++; "ERRO upgrade $campo | $valor | saiu: $saiu" }
+}
+
+# Marca e modelo: fabricante | modelo | versão | placa-mãe | esperado
+$modelos = @'
+Dell Inc. | OptiPlex 3080 |  | Dell Inc. 0M5DCD | Dell OptiPlex 3080
+LENOVO | 20L5S0AB00 | ThinkPad T480 | LENOVO 20L5S0AB00 | Lenovo ThinkPad T480
+Hewlett-Packard | HP Compaq 6000 Pro SFF PC |  | Hewlett-Packard 3048h | HP Compaq 6000 Pro SFF PC
+ASUSTeK COMPUTER INC. | X515EA | 1.0 | ASUSTeK COMPUTER INC. X515EA | ASUS X515EA
+To Be Filled By O.E.M. | To Be Filled By O.E.M. | To Be Filled By O.E.M. | ASRock B450 Pro4 | Placa-mãe ASRock B450 Pro4
+System manufacturer | System Product Name | System Version | ASUSTeK COMPUTER INC. H110M-C/BR | Placa-mãe ASUSTeK COMPUTER INC. H110M-C/BR
+Default string | Default string | Default string | Default string |
+'@ -split '\r?\n'
+foreach ($caso in $modelos) {
+    $marca, $modelo, $versao, $placa, $esperado = $caso -split '\s*\|\s*'
+    $saiu = Descrever-Modelo $marca $modelo $versao $placa
+    if ($saiu -cne $esperado) { $erros++; "ERRO modelo $marca $modelo | saiu: $saiu | esperado: $esperado" }
+}
+foreach ($s in 'To Be Filled By O.E.M.','System Serial Number','Default string','0','00000000','123456789','None') { if (Limpar-Identificacao $s) { $erros++; "ERRO série de enfeite passou: $s" } }
+if ((Limpar-Identificacao 'BRJ1234XYZ') -ne 'BRJ1234XYZ') { $erros++; 'ERRO série real foi descartada' }
+
+"$($casos.Count + $consultas.Count + $upgrades.Count + $modelos.Count + 8) casos, $erros erros"
 if ($erros) { exit 1 }
