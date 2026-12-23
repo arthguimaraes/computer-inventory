@@ -56,6 +56,30 @@ Memoria | 16gb lpddr5x | 16GB LPDDR5X
 Memoria | 8 gigas ddr3 | 8GB DDR3
 Memoria | 512mb ddr2 | 512MB DDR2
 Memoria | 24GB DDR4 | 24GB DDR4
+Memoria | 8GB DDR3 1600MHz | 8GB DDR3 1600MHz
+Memoria | 8 ddr3 1333 | 8GB DDR3 1333MHz
+Memoria | ddr4 16gb 2666 | 16GB DDR4 2666MHz
+Memoria | 8gb ddr3-1600 | 8GB DDR3 1600MHz
+Memoria | ddr4 2666 | DDR4 2666MHz
+Computador | PC08-Civil | PC08-Civil
+Computador | PC8-Civil | PC08-Civil
+Computador | pc8 - civil | PC08-Civil
+Computador | PC 8 – Civil | PC08-Civil
+Computador | PC008-CIVIL | PC08-Civil
+Computador | PC-8-Civil | PC08-Civil
+Computador | PC11-Estágio | PC11-Estágio
+Computador | PC11-ESTAGIO | PC11-Estagio
+Computador | PC5-RH | PC05-RH
+Computador | pc05-ti | PC05-TI
+Computador | PC8 | PC08
+Computador | PC08- | PC08
+Computador | PC8 Civil | PC08 Civil
+Computador | PC100-Civil | PC100-Civil
+Computador | PC10 | PC10
+Computador | PC03-Depto-Pessoal | PC03-Depto-Pessoal
+Computador | PC8F3K2 | PC8F3K2
+Computador | SERVIDOR-1 | SERVIDOR-1
+Computador | DESKTOP-8FK2J1 | DESKTOP-8FK2J1
 Armazenamento | ssd 240 | SSD 240GB
 Armazenamento | 240gb ssd | SSD 240GB
 Armazenamento | hd 1tb | HDD 1TB
@@ -154,6 +178,58 @@ foreach ($caso in $consultas) {
     if ([string]$achado.Lancamento -cne $lancamento -or [string]$achado.Socket -cne $socket) { $erros++; "ERRO $digitado | saiu: $($achado.Lancamento), $($achado.Socket) | esperado: $lancamento, $socket" }
 }
 
+# Setor tirado do nome do computador: nome | setor
+$setoresDoNome = @'
+PC08-Civil | Civil
+PC11-Estágio | Estágio
+PC03-Depto-Pessoal | Depto Pessoal
+PC08 |
+PC08 Civil |
+DESKTOP-8FK2J1 |
+SERVIDOR-1 |
+'@ -split '\r?\n'
+foreach ($caso in $setoresDoNome) {
+    $nome, $esperado = $caso -split '\s*\|\s*'
+    $saiu = "$(Separar-Setor $nome)"
+    if ($saiu -cne $esperado) { $erros++; "ERRO setor de $nome | saiu: $saiu | esperado: $esperado" }
+}
+
+# O mesmo computador escrito de outro jeito: nome | setor | nome | setor | sim ou não
+$iguais = @'
+PC08 | Civil | PC08-Civil | Civil | sim
+PC11-Estagio | Estagio | PC11-Estágio | Estágio | sim
+PC08-Civil | Civil | PC08-Criminal | Criminal | não
+PC08-Civil | Civil | PC09-Civil | Civil | não
+SERVIDOR-1 | TI | SERVIDOR-2 | TI | não
+'@ -split '\r?\n'
+foreach ($caso in $iguais) {
+    $n1, $s1, $n2, $s2, $esperado = $caso -split '\s*\|\s*'
+    $saiu = if ((Chave-Computador @{ Computador = $n1; Setor = $s1 }) -eq (Chave-Computador @{ Computador = $n2; Setor = $s2 })) { 'sim' } else { 'não' }
+    if ($saiu -ne $esperado) { $erros++; "ERRO mesmo computador $caso | saiu: $saiu" }
+}
+
+# Memória lida do Windows: GB de cada pente | código do tipo | MHz de cada pente | socket | esperado
+$memorias = @'
+4,4 | 24 | 1600,1600 | LGA1155 | 8GB DDR3 1600MHz
+8,8,8 | 26 | 2400,2400,2400 | AM4 | 24GB DDR4 2400MHz
+8,4 | 24 | 1600,1333 | LGA1155 | 12GB DDR3 1333MHz
+8 | 26 | 2667 | LGA1200 | 8GB DDR4 2666MHz
+8 | 26 | 1333 | LGA1200 | 8GB DDR4 2666MHz
+4 | 24 | 667 | LGA1155 | 4GB DDR3 1333MHz
+8 | 0 | 1600 | LGA1155 | 8GB DDR3 1600MHz
+8 | 0 | 0 | AM4 | 8GB DDR4
+8 | 0 | 2400 | LGA1151 | 8GB 2400MHz
+8 | 0 | 0 | | 8GB
+16 | 35 | 6400 | | 16GB LPDDR5 6400MHz
+8 | 24 | 65535 | | 8GB DDR3
+'@ -split '\r?\n'
+foreach ($caso in $memorias) {
+    $gbs, $codigo, $mhzs, $socket, $esperado = $caso -split '\s*\|\s*'
+    $mhzs = $mhzs -split ','; $i = 0
+    $saiu = Descrever-Memoria @($gbs -split ',' | ForEach-Object { [pscustomobject]@{ Capacity = [long]$_ * 1GB; SMBIOSMemoryType = [int]$codigo; MemoryType = 0; Speed = [int]$mhzs[$i]; ConfiguredClockSpeed = 0 }; $i++ }) $socket
+    if ($saiu -cne $esperado -or (Padronizar-Memoria $saiu) -cne $saiu) { $erros++; "ERRO memória $caso | saiu: $saiu" }
+}
+
 # Marcas de upgrade no PDF: campo | valor | sim ou não
 $upgrades = @'
 Memoria | 4GB DDR3 | sim
@@ -197,5 +273,5 @@ foreach ($caso in $modelos) {
 foreach ($s in 'To Be Filled By O.E.M.','System Serial Number','Default string','0','00000000','123456789','None') { if (Limpar-Identificacao $s) { $erros++; "ERRO série de enfeite passou: $s" } }
 if ((Limpar-Identificacao 'BRJ1234XYZ') -ne 'BRJ1234XYZ') { $erros++; 'ERRO série real foi descartada' }
 
-"$($casos.Count + $consultas.Count + $upgrades.Count + $modelos.Count + 8) casos, $erros erros"
+"$($casos.Count + $consultas.Count + $upgrades.Count + $modelos.Count + $setoresDoNome.Count + $iguais.Count + $memorias.Count + 8) casos, $erros erros"
 if ($erros) { exit 1 }
