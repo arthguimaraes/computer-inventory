@@ -85,7 +85,8 @@ function Ler-Dados { Com-Trava {
     [pscustomobject]@{
         # O nome do arquivo guarda o que a pasta não aceita, como a barra de "S/A". Se alguém renomeou a pasta, vale o nome dela.
         Cliente      = if ((Pasta-Cliente $d.Cliente) -eq $pastaDele) { [string]$d.Cliente } else { Split-Path -Leaf $pastaDele }
-        Computadores = @($d.Computadores | Where-Object { $_ })
+        # Fichas antigas com "PC8" já aparecem como "PC08" em todo lugar; o arquivo muda quando algo for salvo.
+        Computadores = @($d.Computadores | Where-Object { $_ } | ForEach-Object { if ($_.Computador) { $_.Computador = Padronizar-Computador $_.Computador }; $_ })
     }
 } }
 
@@ -177,14 +178,27 @@ function Formatar-Capacidade([double]$bytes) {
     if ($c -ge 1000) { '{0}TB' -f [math]::Floor($c / 1000) } else { "${c}GB" }
 }
 
-function Descrever-Memoria($modulos) {
+function Descrever-Memoria($modulos, [string]$socket) {
     $validos = @($modulos | Where-Object { $_.Capacity -ge 256MB })
     if (-not $validos) { return '' }
     $total = [math]::Round(($validos | Measure-Object Capacity -Sum).Sum / 1GB, 1)
     $tipos = @{ 20='DDR'; 21='DDR2'; 24='DDR3'; 26='DDR4'; 27='LPDDR'; 28='LPDDR2'; 29='LPDDR3'; 30='LPDDR4'; 34='DDR5'; 35='LPDDR5' }
     $tipo = $tipos[[int]$validos[0].SMBIOSMemoryType]
     if (-not $tipo) { $tipo = $tipos[[int]$validos[0].MemoryType] }
-    "${total}GB $tipo".Trim()
+    # Placa-mãe que não informa o tipo: estes sockets só aceitam um.
+    if (-not $tipo) {
+        $tipo = switch -Regex ($socket) { '^(LGA115[056]|AM3\+|FM[12]\+?)$' { 'DDR3' } '^(LGA1200|AM4)$' { 'DDR4' } '^(LGA1851|AM5)$' { 'DDR5' } }
+    }
+    # Pentes diferentes trabalham todos na velocidade do mais lento.
+    $mhz = ($validos | ForEach-Object { if ($_.Speed) { $_.Speed } else { $_.ConfiguredClockSpeed } } | Where-Object { $_ -ge 200 -and $_ -le 12000 } | Measure-Object -Minimum).Minimum
+    if ($mhz) {
+        # Algumas placas informam a metade (DDR4 a 1200) ou erram por 1 (1067, 1334, 2667).
+        $minimo = @{ DDR2 = 400; DDR3 = 800; DDR4 = 1600; DDR5 = 3200 }["$tipo" -replace '^LP']
+        if ($minimo -and $mhz -lt $minimo) { $mhz *= 2 }
+        $certo = 533,667,1066,1333,1866,2133,2666,2933,3466,3733,4266 | Where-Object { [math]::Abs($_ - $mhz) -eq 1 }
+        if ($certo) { $mhz = $certo }
+    }
+    (@("${total}GB", $tipo, $(if ($mhz) { "${mhz}MHz" })) | Where-Object { $_ }) -join ' '
 }
 
 function Descrever-Discos($discos) {
@@ -253,7 +267,7 @@ function Ler-Hardware {
     } catch { }
     try { $r.Serie = Limpar-Identificacao (Get-CimInstance Win32_BIOS -ErrorAction Stop).SerialNumber } catch { }
     try { $r.Windows = ((Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption -replace '^Microsoft\s+', '').Trim() } catch { }
-    try { $r.Memoria = Descrever-Memoria (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop) } catch { }
+    try { $r.Memoria = Descrever-Memoria (Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop) $r.Socket } catch { }
     try { $r.Video = Descrever-Video @(Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name }) } catch { }
     try { $r.Armazenamento = Descrever-Discos @(Get-PhysicalDisk -ErrorAction Stop) } catch { }
     try {
@@ -275,6 +289,28 @@ function Ajustar-Palavras([string]$s) {
         else { $_ }
     }) -join ' '
 }
+
+# "pc8 - civil" vira "PC08-Civil". O que não é PC + número fica como está.
+function Padronizar-Computador([string]$texto) {
+    if ($texto -notmatch '^\s*pc[\s_–—-]*0*(\d+)(?![a-z\d])\s*(.*?)\s*$') { return $texto }
+    $nome = "PC$($Matches[1].PadLeft(2, '0'))"; $resto = $Matches[2]
+    if ($resto -notmatch '^[–—-]+\s*(.*)$') { return "$nome $resto".Trim() }
+    $setor = $Matches[1]
+    if (-not $setor) { return $nome }
+    if ($setor -ceq $setor.ToLower() -or $setor -ceq $setor.ToUpper()) {
+        $setor = if ($setor.Length -le 3) { $setor.ToUpper() } else { $setor.Substring(0, 1).ToUpper() + $setor.Substring(1).ToLower() }   # RH e TI são siglas
+    }
+    "$nome-$setor"
+}
+
+# "PC03-Depto-Pessoal" -> "Depto Pessoal": nome de computador no Windows não aceita espaço.
+function Separar-Setor([string]$computador) { if ($computador -match '^PC\d+-(.+)$') { ($Matches[1] -replace '[\s_-]+', ' ').Trim() } }
+
+# Nome de computador no Windows costuma vir sem acento: "ESTAGIO" e "Estágio" são o mesmo setor.
+function Sem-Acento([string]$s) { ($s.Normalize('FormD') -replace '\p{Mn}' -replace '[\s_-]+', ' ').Trim().ToUpper() }
+
+# PC08 do Civil é o mesmo computador, com ou sem o setor no nome.
+function Chave-Computador($pc) { Sem-Acento "$($pc.Computador -replace '^(PC\d+)-.*$', '$1')|$($pc.Setor)" }
 
 function Padronizar-Processador([string]$texto) {
     $n = ((Limpar-Nome $texto) -replace '\s*\b\d+([.,]\d+)?\s*[GM]Hz\b', '' -replace '\s+(?:APU|Radeon)\b.*$', '').Trim()
@@ -299,7 +335,8 @@ function Padronizar-Memoria([string]$texto) {
     $n = $texto -replace '\b(?:mem[óo]ria|ram|de)\b', '' -replace '(\d)\s*(?:gigas?|gb|g)(?=\b|(?:lp)?ddr)', '$1GB' -replace '(\d)\s*mb\b', '$1MB' -replace '(\d)\s*mhz\b', '$1MHz' -replace '(\d)\s*x\s*(?=\d)', '$1x'
     $n = [regex]::Replace($n, '(?i)(lp)?ddr[\s-]*(\d)(?:\s*(l|x)\b)?', { param($m) " $($m.Value -replace '[\s-]', '') ".ToUpper() })
     $n = ($n -replace '\s+', ' ').Trim() -replace '^((?:\d+x)?\d{1,3})(?= (?:LP)?DDR|$)', '$1GB'
-    $n -replace '^((?:LP)?DDR\d[LX]?) ((?:\d+x)?\d+)(?:GB)?$', '$2GB $1'
+    $n = $n -replace '^((?:LP)?DDR\d[LX]?) ((?:\d+x)?\d{1,3})(?:GB)?(?= \d{3,4}(?:MHz)?$|$)', '$2GB $1'
+    $n -replace '(?<=DDR\d[LX]? )-?\s*(\d{3,4})$', '$1MHz'
 }
 
 function Padronizar-Armazenamento([string]$texto) {
@@ -361,6 +398,7 @@ function Padronizar([string]$campo, [string]$texto) {
     $t = $texto.Trim()
     if (-not $t) { return '' }
     switch ($campo) {
+        'Computador'    { Padronizar-Computador $t }
         'Processador'   { Padronizar-Processador $t }
         'Memoria'       { Padronizar-Memoria $t }
         'Video'         { Padronizar-Video $t }
@@ -578,7 +616,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Inventário de computadores" Width="1340" Height="700" MinWidth="960" MinHeight="560"
+        Title="Inventário de computadores" Width="1420" Height="700" MinWidth="960" MinHeight="560"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13" Background="#1B1D20" Foreground="#F1F3F5" UseLayoutRounding="True">
   <Window.Icon>
     <DrawingImage><DrawingImage.Drawing><DrawingGroup>
@@ -771,6 +809,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     </Style>
 
     <Style TargetType="ComboBoxItem">
+      <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Foreground" Value="{StaticResource Texto}"/>
       <Setter Property="Template"><Setter.Value>
         <ControlTemplate TargetType="ComboBoxItem">
@@ -911,6 +950,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{StaticResource Texto}"/></Trigger></Style.Triggers>
     </Style>
     <Style x:Key="Celula" TargetType="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/></Style>
+    <Style x:Key="CelulaDupla" TargetType="TextBlock" BasedOn="{StaticResource Celula}"><Setter Property="TextWrapping" Value="WrapWithOverflow"/><Setter Property="Margin" Value="0,5"/></Style>
     <Style TargetType="ToolTip"><Setter Property="Background" Value="#2E3237"/><Setter Property="Foreground" Value="{StaticResource Texto}"/><Setter Property="BorderBrush" Value="#5B636C"/></Style>
   </Window.Resources>
   <Border>
@@ -1012,7 +1052,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                     GridLinesVisibility="None" Background="Transparent" BorderThickness="0" MinRowHeight="44">
             <DataGrid.Columns>
               <DataGridTextColumn Header="OS" Binding="{Binding OS}" Width="62" FontFamily="Bahnschrift, Segoe UI" FontSize="14" CellStyle="{StaticResource CelulaSuave}" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTemplateColumn Header="COMPUTADOR" SortMemberPath="Computador" Width="1.15*" MinWidth="104">
+              <DataGridTemplateColumn Header="COMPUTADOR" SortMemberPath="Computador" Width="1.95*" MinWidth="104">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
                   <DockPanel Background="Transparent">
                     <DockPanel.Style><Style TargetType="DockPanel"><Setter Property="ToolTip" Value="{Binding Upgrade}"/><Style.Triggers><DataTrigger Binding="{Binding Upgrade}" Value="{x:Null}"><Setter Property="ToolTip" Value="{Binding Computador}"/></DataTrigger></Style.Triggers></Style></DockPanel.Style>
@@ -1023,17 +1063,15 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                         <TextBlock Text="!" FontSize="10" FontWeight="Black" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                       </Border>
                     </Grid>
-                    <TextBlock Text="{Binding Computador}" FontFamily="Bahnschrift, Segoe UI" FontSize="16" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Computador}" FontFamily="Bahnschrift, Segoe UI" FontSize="15" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                   </DockPanel>
                 </DataTemplate></DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTextColumn Header="SETOR" Binding="{Binding Setor}" Width="1.05*" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="PROCESSADOR" Binding="{Binding Processador}" Width="1.4*" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="MEMÓRIA RAM" Binding="{Binding Memoria}" Width="1.02*" ElementStyle="{StaticResource Celula}"/>
-              <DataGridTextColumn Header="ARMAZENAMENTO" Binding="{Binding Armazenamento}" Width="1.93*">
-                <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock" BasedOn="{StaticResource Celula}"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Margin" Value="0,5"/></Style></DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="TÉCNICO" Binding="{Binding Tecnico}" Width="0.88*" CellStyle="{StaticResource CelulaSuave}" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="SETOR" Binding="{Binding Setor}" Width="1.02*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="PROCESSADOR" Binding="{Binding Processador}" Width="1.37*" ElementStyle="{StaticResource Celula}"/>
+              <DataGridTextColumn Header="MEMÓRIA RAM" Binding="{Binding Memoria}" Width="1*" ElementStyle="{StaticResource CelulaDupla}"/>
+              <DataGridTextColumn Header="ARMAZENAMENTO" Binding="{Binding Armazenamento}" Width="1.28*" ElementStyle="{StaticResource CelulaDupla}"/>
+              <DataGridTextColumn Header="TÉCNICO" Binding="{Binding Tecnico}" Width="0.78*" CellStyle="{StaticResource CelulaSuave}" ElementStyle="{StaticResource Celula}"/>
               <DataGridTemplateColumn Width="52" CanUserResize="False">
                 <DataGridTemplateColumn.CellTemplate><DataTemplate>
                   <Button Style="{StaticResource Icone}" Content="&#xE70F;" ToolTip="Editar" AutomationProperties.Name="{Binding Computador, StringFormat=Editar {0}}"/>
@@ -1092,7 +1130,7 @@ function Abrir-Xaml([xml]$x) {
 
 $janela = Abrir-Xaml $xaml
 $janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
-$janela.Width  = [math]::Min(1340, [Windows.SystemParameters]::WorkArea.Width)
+$janela.Width  = [math]::Min(1420, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
 foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','FiltroUpgrade','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
                'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
@@ -1176,8 +1214,20 @@ function Completar-Processador([string]$socketLido) {
     $ui.Socket.Text = if ($achado.Socket) { $achado.Socket } else { $socketLido }
 }
 
+# O setor vem do nome do computador (PC08-Civil). Se a pessoa trocar só o setor depois, vale o que ela escreveu.
+function Completar-Setor {
+    $ui.Computador.Text = Padronizar 'Computador' $ui.Computador.Text
+    $mudou = $ui.Computador.Text -ne $script:NomeConsultado
+    $script:NomeConsultado = $ui.Computador.Text
+    $setor = Separar-Setor $ui.Computador.Text
+    if (-not $setor -or ($ui.Setor.Text.Trim() -and -not $mudou)) { return }
+    $conhecido = $ui.Setor.Items | Where-Object { (Sem-Acento $_) -eq (Sem-Acento $setor) } | Select-Object -Last 1   # em ordem alfabética, o acentuado vem depois
+    $ui.Setor.Text = if ($conhecido) { $conhecido } else { $setor }
+}
+
 function Limpar-Ficha {
     $script:IdEditando = $null
+    $script:NomeConsultado = ''
     $script:ProcessadorConsultado = ''
     foreach ($c in $Campos) { $ui[$c].Text = '' }
     $ui.Modo.Text = 'Nova ficha'
@@ -1252,6 +1302,7 @@ foreach ($n in 'Memoria','Video','Armazenamento') {
     $ui[$n].Add_LostKeyboardFocus({ Tentar { $this.Text = Padronizar $this.Name $this.Text } })
 }
 $ui.Processador.Add_LostKeyboardFocus({ Tentar { Completar-Processador } })
+$ui.Computador.Add_LostKeyboardFocus({ Tentar { Completar-Setor } })
 
 # Clicar no texto de um campo com opções já abre a lista, sem precisar da seta.
 $script:MenuFechou = $false
@@ -1292,7 +1343,7 @@ $ui.BtnLer.Add_Click({ Tentar {
     $script:Leitura = [PowerShell]::Create().AddScript('param($programa) . $programa -SemJanela; Ler-Hardware').AddArgument($PSCommandPath)
     $script:Andamento = $script:Leitura.BeginInvoke()
     Travar-Janela $true
-    $ui.Status.Text = 'Lendo o hardware deste computador. Você já pode preencher a OS, o setor e o técnico.'
+    $ui.Status.Text = 'Lendo o hardware deste computador. Você já pode preencher a OS e o técnico.'
     [void]$ui.OS.Focus()
     $relogio.Start()
 } })
@@ -1307,6 +1358,7 @@ $relogio.Add_Tick({
     Tentar {
         try { $hw = @($script:Leitura.EndInvoke($script:Andamento))[0] } finally { $script:Leitura.Dispose() }
         foreach ($k in $hw.Keys) { if ($hw[$k]) { $ui[$k].Text = $hw[$k] } }
+        if ($hw.Computador) { Completar-Setor }
         if ($hw.Processador) { $script:ProcessadorConsultado = $null; Completar-Processador $hw.Socket }
         $faltou = @('Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Windows' | Where-Object { -not $hw[$_] -and ($_ -notin 'Lancamento','Socket' -or -not $ui[$_].Text) } | ForEach-Object { $Especificacoes[$_] })
         if ($faltou) {
@@ -1322,6 +1374,7 @@ $ui.BtnNovo.Add_Click({ Tentar { Limpar-Ficha } })
 $ui.BtnSalvar.Add_Click({ Tentar {
     $editava = $script:IdEditando
     if (-not (Trocar-Cliente) -or $editava -ne $script:IdEditando) { return }   # a troca limpou a ficha que estava sendo editada
+    Completar-Setor
     Completar-Processador
     $ficha = [ordered]@{ Id = $script:IdEditando }
     foreach ($c in $Campos) { $ficha[$c] = Padronizar $c $ui[$c].Text }
@@ -1344,7 +1397,7 @@ $ui.BtnSalvar.Add_Click({ Tentar {
             }
         }
         $outros = @($dados.Computadores | Where-Object { $_.Id -ne $script:IdEditando })
-        $igual = $outros | Where-Object { $_.Computador -eq $ficha.Computador -and $_.Setor -eq $ficha.Setor } | Select-Object -First 1
+        $igual = $outros | Where-Object { (Chave-Computador $_) -eq (Chave-Computador $ficha) } | Select-Object -First 1
         if ($igual) {
             if ("igual $($igual.Id)" -notin $confirmado) { return @{ Chave = "igual $($igual.Id)"; Texto = "$($ficha.Computador) do setor $($ficha.Setor) já está no inventário (OS $($igual.OS)). Substituir a ficha existente?" } }
             $outros = @($outros | Where-Object { $_.Id -ne $igual.Id })
@@ -1380,9 +1433,24 @@ function Editar-Ficha($id) {
     # Fichas de antes destes campos: sugere o lançamento e o socket, que só entram no arquivo se a ficha for salva.
     $script:ProcessadorConsultado = if ($p.Lancamento -or $p.Socket) { $p.Processador } else { $null }
     Completar-Processador $p.Socket
+    $script:NomeConsultado = $p.Computador
     $script:IdEditando = $id
+    $script:FichaLida = Texto-Ficha
     $ui.Modo.Text = "Editando $($p.Computador)"
 }
+function Texto-Ficha { @($Campos | ForEach-Object { $ui[$_].Text }) -join "`n" }
+
+# Clicar de novo na linha aberta desmarca e volta para a ficha nova. O lápis continua só recarregando.
+$ui.Lista.Add_PreviewMouseLeftButtonDown({
+    $alvo = $args[1].OriginalSource
+    while ($alvo -is [Windows.Media.Visual] -and $alvo -isnot [Windows.Controls.Button] -and $alvo -isnot [Windows.Controls.DataGridRow]) { $alvo = [Windows.Media.VisualTreeHelper]::GetParent($alvo) }
+    if ($alvo -isnot [Windows.Controls.DataGridRow] -or -not $alvo.IsSelected) { return }
+    $args[1].Handled = $true
+    Tentar {
+        if ((Texto-Ficha) -cne $script:FichaLida -and (Perguntar "Fechar a ficha de $($alvo.Item.Computador)? O que você mudou e não salvou será perdido.") -ne 'Yes') { return }
+        Limpar-Ficha
+    }
+})
 
 $ui.Lista.Add_SelectionChanged({ Tentar {
     if ($script:Atualizando -or -not $ui.Lista.SelectedItem) { return }
