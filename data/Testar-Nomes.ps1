@@ -273,5 +273,12 @@ foreach ($caso in $modelos) {
 foreach ($s in 'To Be Filled By O.E.M.','System Serial Number','Default string','0','00000000','123456789','None') { if (Limpar-Identificacao $s) { $erros++; "ERRO série de enfeite passou: $s" } }
 if ((Limpar-Identificacao 'BRJ1234XYZ') -ne 'BRJ1234XYZ') { $erros++; 'ERRO série real foi descartada' }
 
-"$($casos.Count + $consultas.Count + $upgrades.Count + $modelos.Count + $setoresDoNome.Count + $iguais.Count + $memorias.Count + 8) casos, $erros erros"
+# Documento do cliente: mostra quem usa o computador (se houver) e nunca o técnico
+$pc = [pscustomobject]@{ OS = '1'; Computador = 'PC01-Civil'; Setor = 'Civil'; Usuario = 'Ana & Bia'; Tecnico = 'Fulano' }
+$html = Montar-Documento @{ Cliente = 'X'; Computadores = @($pc) }
+if (-not $html.Contains('<dt>Utilizado por</dt><dd>Ana &amp; Bia</dd>') -or $html.Contains('Fulano')) { $erros++; 'ERRO documento do cliente: usuário ou técnico' }
+$pc.Usuario = ''
+if ((Montar-Documento @{ Cliente = 'X'; Computadores = @($pc) }).Contains('Utilizado por')) { $erros++; 'ERRO documento do cliente: usuário em branco apareceu' }
+
+"$($casos.Count + $consultas.Count + $upgrades.Count + $modelos.Count + $setoresDoNome.Count + $iguais.Count + $memorias.Count + 10) casos, $erros erros"
 if ($erros) { exit 1 }

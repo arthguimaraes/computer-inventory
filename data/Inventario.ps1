@@ -16,6 +16,7 @@ $Empresa  = 'TECNOCHECK INFORMÁTICA'
 
 # Campos da ficha: nome interno -> texto mostrado no documento
 $Especificacoes = [ordered]@{
+    Usuario       = 'Utilizado por'
     Processador   = 'Processador'
     Lancamento    = 'Lançamento do processador'
     Socket        = 'Socket da placa-mãe'
@@ -31,8 +32,8 @@ $Especificacoes = [ordered]@{
 $SoAssistencia = [ordered]@{ Modelo = 'Marca e modelo'; Serie = 'Número de série'; Clones = 'Número do clone' }
 $MemoriaMinima = 8   # GB; abaixo disso o PDF marca a memória para upgrade
 $Obrigatorios = [ordered]@{ OS = 'Ordem de serviço'; Computador = 'Computador'; Setor = 'Setor' }
-# Lançamento e socket ficam de fora: nem todo processador está na tabela.
-foreach ($k in $Especificacoes.Keys) { if ($k -notin 'Lancamento','Socket') { $Obrigatorios[$k] = $Especificacoes[$k] } }
+# Lançamento e socket ficam de fora: nem todo processador está na tabela. E nem todo computador tem uma pessoa fixa.
+foreach ($k in $Especificacoes.Keys) { if ($k -notin 'Usuario','Lancamento','Socket') { $Obrigatorios[$k] = $Especificacoes[$k] } }
 
 # ---------------------------------------------------------------- dados
 
@@ -990,8 +991,8 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
       <Grid.ColumnDefinitions><ColumnDefinition Width="400"/><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <Border Background="{StaticResource Painel}" CornerRadius="6" Padding="18,16,10,16">
         <DockPanel>
-          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,12"/>
-          <Border DockPanel.Dock="Bottom" BorderBrush="#1CFFFFFF" BorderThickness="0,1,0,0" Margin="0,10,8,0" Padding="0,12,0,0">
+          <Button x:Name="BtnLer" DockPanel.Dock="Top" Style="{StaticResource Leitura}" Content="Ler este computador" FontSize="14" Padding="16,9" Margin="0,0,8,8"/>
+          <Border DockPanel.Dock="Bottom" BorderBrush="#1CFFFFFF" BorderThickness="0,1,0,0" Margin="0,6,8,0" Padding="0,12,0,0">
             <DockPanel>
               <Button x:Name="BtnNovo" DockPanel.Dock="Right" Content="Limpar ficha" Margin="0"/>
               <Button x:Name="BtnSalvar" Style="{StaticResource Claro}" Content="Salvar computador"/>
@@ -1009,6 +1010,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="SETOR" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Setor"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Text="TÉCNICO" Style="{StaticResource Rotulo}"/><ComboBox x:Name="Tecnico"/></StackPanel>
               </UniformGrid>
+              <StackPanel><TextBlock Style="{StaticResource Rotulo}"><Run Text="UTILIZADO POR"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Usuario" ToolTip="Nome de quem usa este computador na empresa"/></StackPanel>
               <ContentControl Style="{StaticResource Secao}" Tag="&#xE950;" Content="Peças"/>
               <UniformGrid Columns="2">
                 <StackPanel Margin="0,0,6,0"><TextBlock Text="PROCESSADOR" Style="{StaticResource Rotulo}"/><TextBox x:Name="Processador"/></StackPanel>
@@ -1029,7 +1031,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
                 <StackPanel Margin="0,0,6,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="MARCA E MODELO"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Modelo"/></StackPanel>
                 <StackPanel Margin="6,0,0,0"><TextBlock Style="{StaticResource Rotulo}"><Run Text="Nº DE SÉRIE"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Serie"/></StackPanel>
               </UniformGrid>
-              <StackPanel><TextBlock Style="{StaticResource Rotulo}"><Run Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="3" Margin="0"/></StackPanel>
+              <StackPanel><TextBlock Style="{StaticResource Rotulo}"><Run Text="OBSERVAÇÕES E SERVIÇOS REALIZADOS"/><Run Text=" (opcional)" FontWeight="Normal" Foreground="#8A929B"/></TextBlock><TextBox x:Name="Observacoes" TextWrapping="Wrap" AcceptsReturn="True" MinLines="2" Margin="0"/></StackPanel>
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
@@ -1129,14 +1131,14 @@ function Abrir-Xaml([xml]$x) {
 }
 
 $janela = Abrir-Xaml $xaml
-$janela.Height = [math]::Min(1000, [Windows.SystemParameters]::WorkArea.Height)
+$janela.Height = [math]::Min(1040, [Windows.SystemParameters]::WorkArea.Height)
 $janela.Width  = [math]::Min(1420, [Windows.SystemParameters]::WorkArea.Width)
 $ui = @{}
 foreach ($n in 'Cliente','Empresa','Logo','Status','Toast','ToastTexto','Modo','Total','FiltroUpgrade','Lista','BtnLer','BtnSalvar','BtnNovo','BtnPDF','BtnPDFAssistencia','BtnExcel','BtnExcluir','BtnApagarTudo','BarraMinimizar','BarraMaximizar','BarraFechar',
-               'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
+               'OS','Computador','Setor','Tecnico','Usuario','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes') {
     $ui[$n] = $janela.FindName($n)
 }
-$Campos = 'OS','Computador','Setor','Tecnico','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes'
+$Campos = 'OS','Computador','Setor','Tecnico','Usuario','Processador','Lancamento','Socket','Memoria','Video','Armazenamento','Fonte','Gabinete','Windows','Clones','Modelo','Serie','Observacoes'
 $script:IdEditando = $null
 $script:Atualizando = $false
 

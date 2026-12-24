@@ -14,9 +14,10 @@ It is a single PowerShell script with a WPF window. There is nothing to install 
 
 - **Hardware reading:** computer name, processor, RAM, graphics card, storage, Windows edition, brand, model and serial number come from Windows. On custom-built PCs, the motherboard is shown instead of the model, and the serial number is usually empty. RAM comes with its type and speed, such as `8GB DDR4 2666MHz`. USB drives are ignored.
 - **Name and department:** computers are named like `PC08-Civil`. The app fills in the department from the text after the dash, and always writes the number with two digits, so `PC8` becomes `PC08`.
+- **Who uses it:** an optional field for the name of the person who works on that computer. It is printed in the client PDF and in the spreadsheet when filled in.
 - **Processor details:** release quarter and motherboard socket are filled in from a built-in table of about 2,200 Intel and AMD processors. Processors not in the table can be typed by hand.
 - **Tidy names:** text typed by hand is completed when it is unambiguous. `i5 7400` becomes `Intel Core i5-7400`, and `ssd 240 e hd 1tb` becomes `SSD 240GB + HDD 1TB`. Anything not recognized stays as typed.
-- **Required fields:** a computer is only saved when all the mandatory fields are filled in. Processor release, socket, clone number, model, serial number and notes are optional.
+- **Required fields:** a computer is only saved when all the mandatory fields are filled in. The person who uses it, processor release, socket, clone number, model, serial number and notes are optional.
 - **Notes and services:** free text with paragraphs, printed in the PDF.
 - **PDF report:** computers grouped by department, with the shop's logo. Each report is a new file in the `pdfs` folder, with the client, the date and the number of the day, such as `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
 - **Service PDF:** a second report for the shop only, which adds the technician, brand and model, serial number and clone number. It is saved as `Assistencia ...` in the same folder.
@@ -90,9 +91,10 @@ Programa para Windows que ajuda uma loja de informática a inventariar os PCs de
 
 - **Leitura do hardware:** nome do computador, processador, memória RAM, placa de vídeo, armazenamento, edição do Windows, marca, modelo e número de série vêm do próprio Windows. Em PC montado, a placa-mãe aparece no lugar do modelo, e o número de série costuma ficar vazio. A memória vem com tipo e frequência, como `8GB DDR4 2666MHz`. Discos USB são ignorados.
 - **Nome e setor:** os computadores seguem o padrão `PC08-Civil`. O programa preenche o setor com o que vem depois do traço e sempre escreve o número com dois dígitos: `PC8` vira `PC08`.
+- **Utilizado por:** campo opcional para o nome de quem usa aquele computador na empresa. Quando preenchido, sai no PDF do cliente e na planilha.
 - **Dados do processador:** o trimestre de lançamento e o socket da placa-mãe vêm de uma tabela com cerca de 2.200 processadores Intel e AMD. Os que não estão na tabela podem ser preenchidos à mão.
 - **Nomes arrumados:** o texto digitado à mão é completado quando não há dúvida. `i5 7400` vira `Intel Core i5-7400`, e `ssd 240 e hd 1tb` vira `SSD 240GB + HDD 1TB`. O que não é reconhecido fica como foi digitado.
-- **Campos obrigatórios:** o computador só é salvo com todos os campos obrigatórios preenchidos. Lançamento do processador, socket, número do clone, modelo, número de série e observações são opcionais.
+- **Campos obrigatórios:** o computador só é salvo com todos os campos obrigatórios preenchidos. Utilizado por, lançamento do processador, socket, número do clone, modelo, número de série e observações são opcionais.
 - **Observações e serviços realizados:** texto livre com parágrafos, que sai no PDF.
 - **Documento em PDF:** computadores agrupados por setor, com a logo da loja. Cada documento é um arquivo novo na pasta `pdfs`, com o cliente, a data e o número do dia, como `Inventario CLIENTE EXEMPLO - 22-12-2026 - 1.pdf`.
 - **PDF da assistência:** um segundo documento, só para a loja, com o técnico, marca e modelo, número de série e número do clone. Ele é salvo como `Assistencia ...` na mesma pasta.
